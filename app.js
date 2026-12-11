@@ -3547,25 +3547,24 @@
       var gap = DB.daysBetweenIso(last, today);
       if (gap > 2) add("info", "Dernière livraison importée : " + DB.fmtDate(last) + " (il y a " + gap + " jours)", "#/analyse");
     }
-    // Dernier retard importé : le retard signalé dont la livraison est la plus récente (à égalité, le
-    // dernier enregistré), avec sa date, le livreur et l'entrepôt concernés.
+    // Dernier motif de retard renseigné : l'entrée de journal la plus récente (à égalité, la dernière
+    // enregistrée) dont au moins un client en retard a une justification, avec la date, le livreur,
+    // l'entrepôt et le ou les motifs saisis.
     var lastRet = null;
     DB.list("retards").forEach(function (r) {
       var lv = DB.get("livraisons", r.livraisonId);
       if (!lv || r.aucunRetard) return;
-      var nbR = Number(r.nbLivraisonsRetard) || 0;
-      if (nbR <= 0 && !DB.retardClientIds(r).length) return;
-      if (!lastRet || lv.date > lastRet.liv.date || (lv.date === lastRet.liv.date && (r.createdAt || "") > (lastRet.r.createdAt || ""))) lastRet = { r: r, liv: lv, n: nbR };
+      var keys = [];
+      (r.clients || []).forEach(function (c) { (c.justifications || []).forEach(function (k) { if (keys.indexOf(k) === -1) keys.push(k); }); });
+      if (!keys.length) return;
+      if (!lastRet || lv.date > lastRet.liv.date || (lv.date === lastRet.liv.date && (r.createdAt || "") > (lastRet.r.createdAt || ""))) lastRet = { r: r, liv: lv, keys: keys };
     });
     if (lastRet) {
       var lrv = lastRet.liv;
       var lrEnt = lrv.entrepotId ? (DB.entrepotNom(lrv.entrepotId) || lrv.entrepotNom || "Entrepôt inconnu") : (lrv.entrepotNom || "Entrepôt non renseigné");
       var lrLiv = lrv.livreurId ? (DB.livreurNom(lrv.livreurId) || lrv.livreurNom || "Livreur inconnu") : (lrv.livreurNom || "Livreur non renseigné");
-      var lrCl = DB.retardClientIds(lastRet.r).length;
-      var lrInfo = [];
-      if (lastRet.n > 0) lrInfo.push(lastRet.n + " retard" + (lastRet.n > 1 ? "s" : ""));
-      if (lrCl) lrInfo.push(lrCl + " client" + (lrCl > 1 ? "s" : ""));
-      add(DB.daysBetweenIso(lrv.date, today) <= 7 ? "warning" : "info", "Dernier retard importé : " + DB.fmtDate(lrv.date) + " — " + lrLiv + " — " + lrEnt + (lrInfo.length ? " (" + lrInfo.join(", ") + ")" : ""), "#/retards");
+      var lrMotifs = lastRet.keys.map(function (k) { return DB.listeLabel("motifsRetard", k) || "Justificatif supprimé"; }).join(", ");
+      add(DB.daysBetweenIso(lrv.date, today) <= 7 ? "warning" : "info", "Dernier motif de retard renseigné : " + DB.fmtDate(lrv.date) + " — " + lrLiv + " — " + lrEnt + " (" + lrMotifs + ")", "#/retards");
     }
     var age = window.LMTools && LMTools.backupAgeDays ? LMTools.backupAgeDays() : null;
     if (age === null || age > 7) add("info", age === null ? "Aucune sauvegarde de vos données n'a encore été faite" : "Dernière sauvegarde il y a " + age + " jours", "#/dashboard\" data-todo-backup=\"1");
