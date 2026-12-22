@@ -8213,7 +8213,7 @@
   // coup dans le journal. Le brouillon (variable `saisie`) survit à la fermeture du pop-up : rien
   // n'est perdu si l'on referme par erreur. Le champ « Retards » crée, comme avant, le signalement
   // correspondant dans la page Retards (DB.upsertRetard).
-  var saisie = { days: [], activeDate: null, activeLiv: {} };
+  var saisie = { days: [], activeDate: null, activeLiv: {}, mode: "date", pickedLiv: [], tabLiv: null };
   var saisieIdx = null; // cache : date -> { "livreurId|entrepotId": nb de commandes déjà au journal }
 
   function smNorm(s) {
@@ -8221,7 +8221,7 @@
     return s.toString().trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ");
   }
 
-  function saisieReset() { saisie.days = []; saisie.activeDate = null; saisie.activeLiv = {}; }
+  function saisieReset() { saisie.days = []; saisie.activeDate = null; saisie.activeLiv = {}; saisie.pickedLiv = []; saisie.tabLiv = null; }
 
   function saisieFindDay(iso) {
     for (var i = 0; i < saisie.days.length; i++) { if (saisie.days[i].date === iso) return saisie.days[i]; }
@@ -8238,8 +8238,8 @@
     return true;
   }
 
-  function saisieNewRow(entrepotId) {
-    return { uid: DB.uid("sme"), entrepotId: entrepotId, nbLivraisons: "", nbBacs: "", nbEnAvance: "", nbALHeure: "", retards: "", km: "", errField: null };
+  function saisieNewRow(entrepotId, auto) {
+    return { uid: DB.uid("sme"), entrepotId: entrepotId, nbLivraisons: "", nbBacs: "", nbEnAvance: "", nbALHeure: "", retards: "", km: "", errField: null, auto: !!auto };
   }
 
   function saisieFindLiv(day, livId) {
@@ -8260,11 +8260,13 @@
 
   function saisieNum(v) { return Number(v) || 0; }
 
+  // Ligne ajoutée automatiquement (entrepôts habituels du livreur) et laissée vide : ignorée à l'import.
+  function saisieRowSkippable(r) { return !!r.auto && !saisieRowHasData(r); }
+
   function saisieDayTotals(day) {
     var t = { liv: day.livreurs.length, ent: 0, cmd: 0, bacs: 0 };
     day.livreurs.forEach(function (lv) {
-      t.ent += lv.entrepots.length;
-      lv.entrepots.forEach(function (r) { t.cmd += saisieNum(r.nbLivraisons); t.bacs += saisieNum(r.nbBacs); });
+      lv.entrepots.forEach(function (r) { if (saisieRowSkippable(r)) return; t.ent++; t.cmd += saisieNum(r.nbLivraisons); t.bacs += saisieNum(r.nbBacs); });
     });
     return t;
   }
@@ -8310,6 +8312,7 @@
   // Prépare le brouillon depuis le contrôle quotidien : une date + des livreurs (avec leur entrepôt).
   function saisiePrefill(dateIso, pairs) {
     var added = 0;
+    saisie.mode = "date";
     saisieAddDate(dateIso);
     var day = saisieFindDay(dateIso);
     pairs.forEach(function (p) {
@@ -8330,6 +8333,7 @@
 
     var pendingRm = null; // clé d'une suppression en attente de confirmation (2e clic)
     var addOpen = false;
+    var addLivOpen = false;
     var resetArmed = false;
     var modalEl = null;
 
@@ -8344,6 +8348,7 @@
     LM.openModal({
       title: "Saisie manuelle des livraisons",
       bodyHtml:
+        '<div class="sm-mode" id="smMode" style="display:flex;gap:6px;align-items:center;margin-bottom:12px;flex-wrap:wrap;"></div>' +
         '<div class="sm-tabs" id="smTabs"></div>' +
         '<div id="smAddPanel"></div>' +
         '<div id="smBody"></div>',
@@ -8370,11 +8375,96 @@
 
     // ------------------------------------------------------------------ rendu
     function renderAll() {
+      if (isLivMode()) syncLivMode();
+      renderMode();
       renderTabs();
       renderAddPanel();
       renderBody();
       renderSummary();
     }
+
+    // ------------------------------------------------------------------ mode « par livreur »
+    // Les deux modes travaillent sur le même brouillon (date -> livreur -> entrepôts) : seul l'axe de
+    // navigation change. On peut donc basculer de l'un à l'autre sans rien perdre.
+    function isLivMode() { return saisie.mode === "livreur"; }
+    function livName(id) { var l = DB.get("livreurs", id); return l ? DB.livreurNomComplet(l) : "Livreur supprimé"; }
+
+    function livTabs() {
+      var seen = {}, out = [], extra = [];
+      saisie.pickedLiv.forEach(function (id) { if (!seen[id]) { seen[id] = true; out.push(id); } });
+      saisie.days.forEach(function (d) { d.livreurs.forEach(function (lv) { if (!seen[lv.livreurId]) { seen[lv.livreurId] = true; extra.push(lv.livreurId); } }); });
+      extra.sort(function (a, b) { return livName(a).localeCompare(livName(b), "fr"); });
+      return out.concat(extra);
+    }
+
+    function livDays(id) {
+      return saisie.days.filter(function (d) { return !!saisieFindLiv(d, id); });
+    }
+
+    function livTotals(id) {
+      var t = { ent: 0, cmd: 0, jours: 0 };
+      livDays(id).forEach(function (d) {
+        var lv = saisieFindLiv(d, id);
+        t.jours++;
+        lv.entrepots.forEach(function (r) { if (saisieRowSkippable(r)) return; t.ent++; t.cmd += saisieNum(r.nbLivraisons); });
+      });
+      return t;
+    }
+
+    // Garde le livreur et le jour actifs cohérents entre eux (le jour actif doit appartenir au livreur).
+    function syncLivMode() {
+      var tabs = livTabs();
+      if (!tabs.length) { saisie.tabLiv = null; return; }
+      if (tabs.indexOf(saisie.tabLiv) === -1) saisie.tabLiv = tabs[0];
+      var days = livDays(saisie.tabLiv);
+      var cur = saisieFindDay(saisie.activeDate);
+      if (!cur || !saisieFindLiv(cur, saisie.tabLiv)) { if (days.length) saisie.activeDate = days[0].date; }
+      var d = saisieFindDay(saisie.activeDate);
+      if (d && saisieFindLiv(d, saisie.tabLiv)) saisie.activeLiv[d.date] = saisie.tabLiv;
+    }
+
+    // Rattache le livreur de l'onglet à une date (créée au besoin), avec en option ses entrepôts habituels.
+    function attachLiv(iso, withEnts) {
+      var day = saisieFindDay(iso);
+      if (!day || !saisie.tabLiv) return;
+      var existed = !!saisieFindLiv(day, saisie.tabLiv);
+      var lv = saisieAddLivreur(day, saisie.tabLiv);
+      saisie.activeLiv[iso] = saisie.tabLiv;
+      if (withEnts && !existed && !lv.entrepots.length) {
+        var l = DB.get("livreurs", saisie.tabLiv);
+        DB.list("entrepots").forEach(function (e) { if (l && DB.livreurAEntrepot(l, e.id)) lv.entrepots.push(saisieNewRow(e.id, true)); });
+      }
+    }
+
+    function renderMode() {
+      var el = q("#smMode");
+      var b = function (m, label) {
+        return '<button type="button" class="btn btn-sm ' + (saisie.mode === m ? 'btn-primary' : 'btn-secondary') + '" data-smmode="' + m + '">' + label + '</button>';
+      };
+      el.innerHTML = '<span class="text-sm text-muted">Saisir :</span>' + b("date", "Par date") + b("livreur", "Par livreur") +
+        '<span class="text-sm text-faint" style="margin-left:6px;">' + (isLivMode()
+          ? 'Choisissez un livreur, puis ses jours et ses entrepôts.'
+          : 'Choisissez une date, puis les livreurs et leurs entrepôts.') + '</span>';
+      el.querySelectorAll("[data-smmode]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var m = btn.getAttribute("data-smmode");
+          if (m === saisie.mode) return;
+          saisie.mode = m;
+          addOpen = false; addLivOpen = false; disarm();
+          if (m === "date") {
+            if (!saisie.days.length) saisieAddDate(DB.todayISO());
+            else if (!saisieFindDay(saisie.activeDate)) saisie.activeDate = saisie.days[0].date;
+          } else {
+            var cur = saisieFindDay(saisie.activeDate);
+            var curLiv = cur ? saisie.activeLiv[cur.date] : null;
+            if (curLiv) saisie.tabLiv = curLiv;
+          }
+          renderAll();
+        });
+      });
+    }
+
+    function renderLeft() { if (isLivMode()) renderDayFrame(); else renderLivFrame(); }
 
     function renderSummary() {
       var t = saisieTotals();
@@ -8391,7 +8481,51 @@
       rst.style.display = (t.ent || saisie.days.length > 1) ? "" : "none";
     }
 
-    function renderTabs() {
+    function renderTabs() { if (isLivMode()) renderTabsLiv(); else renderTabsDate(); }
+
+    function renderTabsLiv() {
+      var el = q("#smTabs");
+      var tabs = livTabs();
+      el.innerHTML = tabs.map(function (id) {
+        var t = livTotals(id);
+        var active = id === saisie.tabLiv;
+        var armed = pendingRm === "L:" + id;
+        var rm = armed
+          ? '<button type="button" class="sm-tab-x sm-tab-x-confirm" data-smrmliv="' + id + '">Retirer ?</button>'
+          : '<button type="button" class="sm-tab-x" data-smrmliv="' + id + '" title="Retirer ce livreur">' + LM.icon("close") + '</button>';
+        return '<div class="sm-tab' + (active ? ' active' : '') + '">' +
+          '<button type="button" class="sm-tab-main" data-smtabliv="' + id + '">' + LM.escapeHtml(livName(id)) +
+          (t.ent ? ' <span class="sm-tab-n">' + t.ent + '</span>' : '') + '</button>' + rm + '</div>';
+      }).join("") +
+        '<button type="button" class="btn btn-secondary btn-sm" id="smAddLiv">' + LM.icon("plus") + ' Ajouter un livreur</button>';
+
+      el.querySelectorAll("[data-smtabliv]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          saisie.tabLiv = b.getAttribute("data-smtabliv");
+          addOpen = false; addLivOpen = false; disarm();
+          renderAll();
+        });
+      });
+      el.querySelectorAll("[data-smrmliv]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var id = b.getAttribute("data-smrmliv");
+          var hasData = livDays(id).some(function (d) { return saisieFindLiv(d, id).entrepots.some(saisieRowHasData); });
+          if (hasData && pendingRm !== "L:" + id) { disarm(); pendingRm = "L:" + id; renderTabs(); renderSummary(); return; }
+          saisie.days.forEach(function (d) { d.livreurs = d.livreurs.filter(function (x) { return x.livreurId !== id; }); });
+          saisie.days = saisie.days.filter(function (d) { return d.livreurs.length > 0; });
+          saisie.pickedLiv = saisie.pickedLiv.filter(function (x) { return x !== id; });
+          if (saisie.tabLiv === id) saisie.tabLiv = null;
+          addOpen = false; addLivOpen = false; disarm();
+          renderAll();
+        });
+      });
+      q("#smAddLiv").addEventListener("click", function () {
+        addLivOpen = !addLivOpen; addOpen = false;
+        renderAddPanel();
+      });
+    }
+
+    function renderTabsDate() {
       var el = q("#smTabs");
       el.innerHTML = saisie.days.map(function (d) {
         var t = saisieDayTotals(d);
@@ -8435,9 +8569,11 @@
 
     function renderAddPanel() {
       var el = q("#smAddPanel");
-      if (!addOpen) { el.innerHTML = ""; return; }
-      var last = saisie.days.length ? saisie.days[saisie.days.length - 1].date : DB.todayISO();
-      var suggestion = saisie.days.length ? ctrlAddDays(last, 1) : last;
+      if (isLivMode() && addLivOpen) { renderAddLivPanel(el); return; }
+      if (!addOpen || (isLivMode() && !saisie.tabLiv)) { el.innerHTML = ""; return; }
+      var refDays = isLivMode() ? livDays(saisie.tabLiv) : saisie.days;
+      var last = refDays.length ? refDays[refDays.length - 1].date : DB.todayISO();
+      var suggestion = refDays.length ? ctrlAddDays(last, 1) : last;
       el.innerHTML =
         '<div class="date-picker-panel sm-addpanel"><div class="form-row" style="margin-bottom:0;align-items:flex-end;">' +
           '<div class="field mb-0" style="flex:0 0 160px;"><label class="text-sm text-muted" style="margin-bottom:4px;">Une date</label><input type="date" id="smDateOne" value="' + suggestion + '" /></div>' +
@@ -8447,11 +8583,14 @@
           '<div class="field mb-0" style="flex:0 0 140px;"><label class="text-sm text-muted" style="margin-bottom:4px;">Au</label><input type="date" id="smRangeEnd" /></div>' +
           '<div class="field mb-0"><div class="checkbox-row" style="height:38px;"><input type="checkbox" id="smSkipSun" checked /><label for="smSkipSun">Sans les dimanches</label></div></div>' +
           '<div class="field mb-0"><button type="button" class="btn btn-secondary btn-sm" id="smRangeBtn">' + LM.icon("plus") + ' Ajouter la plage</button></div>' +
+          (isLivMode() ? '<div class="field mb-0"><div class="checkbox-row" style="height:38px;"><input type="checkbox" id="smWithEnts" checked /><label for="smWithEnts">Ajouter ses entrepôts habituels</label></div></div>' : '') +
         '</div></div>';
+      var withEnts = function () { var c = q("#smWithEnts"); return !!(c && c.checked); };
       q("#smDateOneBtn").addEventListener("click", function () {
         var v = q("#smDateOne").value;
         if (!v) { LM.toast("Choisissez une date.", "danger"); return; }
         saisieAddDate(v);
+        if (isLivMode()) attachLiv(v, withEnts());
         addOpen = false; disarm();
         renderAll();
       });
@@ -8461,7 +8600,7 @@
         var skip = q("#smSkipSun").checked, first = null, n = 0, d = s;
         while (d <= e && n < 62) {
           var isSunday = new Date(d + "T00:00:00").getDay() === 0;
-          if (!(skip && isSunday)) { saisieAddDate(d); if (!first) first = d; n++; }
+          if (!(skip && isSunday)) { saisieAddDate(d); if (isLivMode()) attachLiv(d, withEnts()); if (!first) first = d; n++; }
           d = ctrlAddDays(d, 1);
         }
         if (first) saisie.activeDate = first;
@@ -8471,7 +8610,120 @@
       });
     }
 
-    function renderBody() {
+    function renderAddLivPanel(el) {
+      el.innerHTML =
+        '<div class="date-picker-panel sm-addpanel"><div class="sm-search" style="max-width:380px;"><span class="sm-search-ic">' + LM.icon("search") + '</span>' +
+        '<input type="text" class="sm-input" id="smTabLivSearch" placeholder="Rechercher un livreur à ajouter…" autocomplete="off" /><div class="sm-drop" id="smTabLivDrop" hidden></div></div></div>';
+      bindSearch(q("#smTabLivSearch"), q("#smTabLivDrop"), function () {
+        var taken = {};
+        livTabs().forEach(function (id) { taken[id] = true; });
+        return DB.list("livreurs").filter(function (l) { return !taken[l.id]; }).map(function (l) {
+          var ents = (Array.isArray(l.entrepotIds) ? l.entrepotIds : []).map(function (id) { return DB.entrepotNom(id); }).filter(function (x) { return !!x; });
+          return { id: l.id, label: DB.livreurNomComplet(l), sub: ents.join(", ") };
+        }).sort(function (a, b) { return a.label.localeCompare(b.label, "fr"); });
+      }, function (item) {
+        if (saisie.pickedLiv.indexOf(item.id) === -1) saisie.pickedLiv.push(item.id);
+        saisie.tabLiv = item.id;
+        addLivOpen = false;
+        addOpen = livDays(item.id).length === 0; // ouvre directement le choix des jours
+        disarm();
+        renderAll();
+      });
+      q("#smTabLivSearch").focus();
+    }
+
+    function renderBody() { if (isLivMode()) renderBodyLiv(); else renderBodyDate(); }
+
+    function renderBodyLiv() {
+      var body = q("#smBody");
+      var id = saisie.tabLiv;
+      if (!id) {
+        body.innerHTML = '<div class="sm-empty" style="margin-top:6px;">Aucun livreur sélectionné.<br />Cliquez sur « Ajouter un livreur » pour commencer.</div>';
+        return;
+      }
+      body.innerHTML =
+        '<div class="sm-cols">' +
+          '<div class="sm-col">' +
+            '<label class="sm-label">Jours <span class="sm-label-sub">— ' + LM.escapeHtml(livName(id)) + '</span></label>' +
+            '<div style="margin-bottom:8px;"><button type="button" class="btn btn-secondary btn-sm" id="smAddDays">' + LM.icon("plus") + ' Ajouter des jours</button></div>' +
+            '<div class="sm-frame" id="smLivFrame"></div>' +
+          '</div>' +
+          '<div class="sm-col">' +
+            '<label class="sm-label" id="smEntLabel">Entrepôts</label>' +
+            '<div class="sm-search"><span class="sm-search-ic">' + LM.icon("search") + '</span><input type="text" class="sm-input" id="smEntSearch" placeholder="Rechercher un entrepôt…" autocomplete="off" /><div class="sm-drop" id="smEntDrop" hidden></div></div>' +
+            '<div class="sm-frame" id="smEntFrame"></div>' +
+          '</div>' +
+        '</div>';
+      q("#smAddDays").addEventListener("click", function () {
+        addOpen = !addOpen; addLivOpen = false;
+        renderAddPanel();
+      });
+      renderDayFrame();
+      renderEntFrame();
+      bindSearch(q("#smEntSearch"), q("#smEntDrop"), entItems, pickEntrepot);
+    }
+
+    // Cadre de gauche en mode « par livreur » : les jours saisis pour le livreur de l'onglet.
+    function renderDayFrame() {
+      var frame = q("#smLivFrame");
+      var id = saisie.tabLiv;
+      if (!frame || !id) return;
+      var l = DB.get("livreurs", id);
+      var days = livDays(id);
+      if (!days.length) {
+        frame.innerHTML = '<div class="sm-empty">Aucun jour pour ce livreur.<br />Cliquez sur « Ajouter des jours » ci-dessus.</div>';
+        return;
+      }
+      frame.innerHTML = days.map(function (day) {
+        var lv = saisieFindLiv(day, id);
+        var cmd = 0;
+        lv.entrepots.forEach(function (r) { cmd += saisieNum(r.nbLivraisons); });
+        var meta = lv.entrepots.length
+          ? lv.entrepots.length + ' entrepôt' + (lv.entrepots.length > 1 ? 's' : '') + ' · ' + cmd + ' commande' + (cmd > 1 ? 's' : '')
+          : 'Aucun entrepôt';
+        var warn = l ? saisieLivreurWarn(l, day.date) : "";
+        var armed = pendingRm === "j:" + day.date;
+        return '<div class="sm-liv' + (day.date === saisie.activeDate ? ' active' : '') + (lv.entrepots.length ? '' : ' sm-liv-empty') + '" data-smday="' + day.date + '" tabindex="0" role="button">' +
+          '<div class="sm-liv-main"><span class="sm-liv-name">' + LM.escapeHtml(saisieDateLabel(day.date)) + '</span>' +
+          '<span class="sm-liv-meta">' + meta + '</span>' +
+          (warn ? '<span class="badge badge-warning sm-liv-warn">' + LM.escapeHtml(warn) + '</span>' : '') + '</div>' +
+          (armed
+            ? '<button type="button" class="sm-x sm-x-confirm" data-smdayrm="' + day.date + '">Retirer ?</button>'
+            : '<button type="button" class="sm-x" data-smdayrm="' + day.date + '" title="Retirer ce jour">' + LM.icon("close") + '</button>') +
+          '</div>';
+      }).join("");
+
+      frame.querySelectorAll("[data-smday]").forEach(function (card) {
+        function select() {
+          var iso = card.getAttribute("data-smday");
+          saisie.activeDate = iso;
+          saisie.activeLiv[iso] = id;
+          disarm();
+          renderDayFrame();
+          renderEntFrame();
+          renderSummary();
+        }
+        card.addEventListener("click", select);
+        card.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); } });
+      });
+      frame.querySelectorAll("[data-smdayrm]").forEach(function (b) {
+        b.addEventListener("click", function (e) {
+          e.stopPropagation();
+          var iso = b.getAttribute("data-smdayrm");
+          var day = saisieFindDay(iso);
+          var lv = day ? saisieFindLiv(day, id) : null;
+          if (!lv) return;
+          var hasData = lv.entrepots.some(saisieRowHasData);
+          if (hasData && pendingRm !== "j:" + iso) { disarm(); pendingRm = "j:" + iso; renderDayFrame(); renderSummary(); return; }
+          day.livreurs = day.livreurs.filter(function (x) { return x.livreurId !== id; });
+          if (!day.livreurs.length) saisie.days = saisie.days.filter(function (d) { return d.date !== iso; });
+          disarm();
+          renderAll();
+        });
+      });
+    }
+
+    function renderBodyDate() {
       var day = activeDay();
       var body = q("#smBody");
       if (!day) { body.innerHTML = ""; return; }
@@ -8579,6 +8831,13 @@
       var frame = q("#smEntFrame");
       var label = q("#smEntLabel");
       var search = q("#smEntSearch");
+      if (isLivMode() && frame && (!day || !activeLivEntry())) {
+        label.innerHTML = 'Entrepôts';
+        search.disabled = true;
+        search.placeholder = "Choisissez d'abord un jour";
+        frame.innerHTML = '<div class="sm-empty">Ajoutez des jours, puis cliquez sur un jour<br />pour saisir ses entrepôts.</div>';
+        return;
+      }
       if (!frame || !day) return;
       var lv = activeLivEntry();
       if (!lv) {
@@ -8591,7 +8850,7 @@
         return;
       }
       var l = DB.get("livreurs", lv.livreurId);
-      label.innerHTML = 'Entrepôts <span class="sm-label-sub">— ' + LM.escapeHtml(l ? DB.livreurNomComplet(l) : "Livreur supprimé") + '</span>';
+      label.innerHTML = 'Entrepôts <span class="sm-label-sub">— ' + LM.escapeHtml(isLivMode() ? saisieDateLabel(day.date) : (l ? DB.livreurNomComplet(l) : "Livreur supprimé")) + '</span>';
       search.disabled = false;
       search.placeholder = "Rechercher un entrepôt…";
       if (!lv.entrepots.length) {
@@ -8607,7 +8866,7 @@
         };
         return '<div class="sm-ent">' +
           '<div class="sm-ent-head"><div><span class="sm-ent-name">' + LM.escapeHtml(ent ? ent.nom : "Entrepôt supprimé") + '</span>' +
-            (already ? '<span class="badge badge-warning sm-ent-dup" title="Des livraisons existent déjà au journal pour ce livreur, cet entrepôt et cette date">Déjà ' + already + ' au journal</span>' : '') + '</div>' +
+            (r.auto ? '<span class="badge badge-muted" title="Ajouté avec les entrepôts habituels du livreur — ignoré à l\'import s\'il reste vide">Auto</span> ' : '') + (already ? '<span class="badge badge-warning sm-ent-dup" title="Des livraisons existent déjà au journal pour ce livreur, cet entrepôt et cette date">Déjà ' + already + ' au journal</span>' : '') + '</div>' +
             (armed
               ? '<button type="button" class="sm-x sm-x-confirm" data-smentrm="' + r.uid + '">Retirer ?</button>'
               : '<button type="button" class="sm-x" data-smentrm="' + r.uid + '" title="Retirer cet entrepôt">' + LM.icon("close") + '</button>') +
@@ -8634,7 +8893,7 @@
           inp.classList.remove("input-error");
           disarm();
           refreshHint(row);
-          renderLivFrame(); renderTabs(); renderSummary();
+          renderLeft(); renderTabs(); renderSummary();
         });
       });
       frame.querySelectorAll("[data-smentrm]").forEach(function (b) {
@@ -8645,7 +8904,7 @@
           if (saisieRowHasData(row) && pendingRm !== "e:" + id) { disarm(); pendingRm = "e:" + id; renderEntFrame(); renderSummary(); return; }
           lv.entrepots = lv.entrepots.filter(function (x) { return x.uid !== id; });
           disarm();
-          renderLivFrame(); renderEntFrame(); renderTabs(); renderSummary();
+          renderLeft(); renderEntFrame(); renderTabs(); renderSummary();
         });
       });
     }
@@ -8709,7 +8968,7 @@
       disarm();
       var inp = q("#smEntSearch");
       inp.value = "";
-      renderLivFrame(); renderEntFrame(); renderTabs(); renderSummary();
+      renderLeft(); renderEntFrame(); renderTabs(); renderSummary();
       var first = q('[data-smrow="' + row.uid + '"][data-smf="nbLivraisons"]');
       if (first) { first.focus(); if (first.scrollIntoView) first.scrollIntoView({ block: "nearest" }); }
     }
@@ -8775,6 +9034,7 @@
     function fail(day, lv, row, field, msg) {
       saisie.activeDate = day.date;
       saisie.activeLiv[day.date] = lv.livreurId;
+      saisie.tabLiv = lv.livreurId;
       if (row) row.errField = field;
       disarm();
       renderAll();
@@ -8795,12 +9055,14 @@
           var lv = day.livreurs[j];
           var l = DB.get("livreurs", lv.livreurId);
           var name = l ? DB.livreurNomComplet(l) : "Livreur supprimé";
+          if (lv.entrepots.length && lv.entrepots.every(saisieRowSkippable)) continue;
           if (!lv.entrepots.length) {
             fail(day, lv, null, null, name + " n'a aucun entrepôt le " + DB.fmtDate(day.date) + " : ajoutez-en un ou retirez ce livreur.");
             return;
           }
           for (var k = 0; k < lv.entrepots.length; k++) {
             var r = lv.entrepots[k];
+            if (saisieRowSkippable(r)) continue;
             var cmd = r.nbLivraisons;
             if (cmd === "" || isNaN(Number(cmd)) || Number(cmd) < 0) {
               fail(day, lv, r, "nbLivraisons", "Renseignez le nombre de commandes (" + name + ", " + DB.fmtDate(day.date) + ").");
