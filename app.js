@@ -631,36 +631,47 @@
     return data.listesRef[name];
   }
 
-  // Seuils personnalisables des tranches de graphiques (bouton clé des cadres d'Analyse / Retards).
-  // Stockés dans data.graphReglages[clé] = [seuils croissants] ; valeurs par défaut ci-dessous.
-  var SEUILS_DEFAUT = { distanceClient: [5, 10, 20] };
-  function getSeuils(key) {
+  // Réglages personnalisables des graphiques (bouton clé des cadres d'Analyse / Retards), stockés
+  // dans data.graphReglages[clé]. Une clé absente = valeur par défaut ci-dessous.
+  var REGLAGES_DEFAUT = {
+    distanceClient: [5, 10, 20],            // seuils (km) des tranches de distance des clients
+    tempsRetard: [10, 20, 30, 60],          // seuils (min) des tranches de temps de retard
+    kmJournal: [],                          // seuils (km) des tranches de km ; [] = calcul automatique
+    topClients: 8, topMotifs: 8, topLivreurs: 10,
+    piresJoursN: 5,
+    piresJoursCriteres: ["cmd", "bacs", "ret", "taux", "ponct"],
+    recidiveSeuil: 3,
+    tauxOrange: 2, tauxRouge: 5,            // seuils de couleur du taux de retard (%)
+    punctMinLiv: 10                         // commandes classées minimum pour lister un livreur
+  };
+  function copyVal(v) { return Array.isArray(v) ? v.slice() : v; }
+  function reglageDefaut(key) { return copyVal(REGLAGES_DEFAUT[key]); }
+  function getReglage(key) {
     var d = getData();
-    var s = d.graphReglages && d.graphReglages[key];
-    if (Array.isArray(s) && s.length) return s.slice();
-    return (SEUILS_DEFAUT[key] || []).slice();
+    if (d.graphReglages && Object.prototype.hasOwnProperty.call(d.graphReglages, key)) return copyVal(d.graphReglages[key]);
+    return reglageDefaut(key);
   }
-  function setSeuils(key, arr) {
+  function setReglage(key, val) {
     var d = getData();
     if (!d.graphReglages) d.graphReglages = {};
-    d.graphReglages[key] = arr.slice();
+    d.graphReglages[key] = copyVal(val);
     save();
   }
-  function resetSeuils(key) {
+  function resetReglage(key) {
     var d = getData();
     if (d.graphReglages) delete d.graphReglages[key];
     save();
   }
-  function seuilsDefaut(key) { return (SEUILS_DEFAUT[key] || []).slice(); }
   function fmtSeuil(n) { return String(Math.round(n * 100) / 100).replace(".", ","); }
-  // Tranches [{label, min, max}] issues des seuils : « < 5 km », « 5–10 km », …, « ≥ 20 km ».
-  function trancheDefs(key, unit) {
-    var sx = getSeuils(key), u = unit ? " " + unit : "", out = [], i;
+  // Tranches [{label, min, max}] issues d'une liste de seuils : « < 5 km », « 5–10 km », …, « ≥ 20 km ».
+  function trancheDefsFrom(sx, unit) {
+    var u = unit ? " " + unit : "", out = [], i;
     out.push({ label: "< " + fmtSeuil(sx[0]) + u, min: 0, max: sx[0] });
     for (i = 0; i < sx.length - 1; i++) out.push({ label: fmtSeuil(sx[i]) + "–" + fmtSeuil(sx[i + 1]) + u, min: sx[i], max: sx[i + 1] });
     out.push({ label: "≥ " + fmtSeuil(sx[sx.length - 1]) + u, min: sx[sx.length - 1], max: Infinity });
     return out;
   }
+  function trancheDefs(key, unit) { return trancheDefsFrom(getReglage(key), unit); }
 
   function listeLabel(name, key) {
     var item = listeItems(name).find(function (i) { return i.key === key; });
@@ -1499,12 +1510,13 @@
     remove: remove,
     bulkRemove: bulkRemove,
     listeItems: listeItems,
-    getSeuils: getSeuils,
-    setSeuils: setSeuils,
-    resetSeuils: resetSeuils,
-    seuilsDefaut: seuilsDefaut,
+    getReglage: getReglage,
+    setReglage: setReglage,
+    resetReglage: resetReglage,
+    reglageDefaut: reglageDefaut,
     fmtSeuil: fmtSeuil,
     trancheDefs: trancheDefs,
+    trancheDefsFrom: trancheDefsFrom,
     listeLabel: listeLabel,
     addListeItem: addListeItem,
     updateListeItem: updateListeItem,
@@ -7045,7 +7057,7 @@
       '</div>' +
       '<div class="grid grid-2">' +
         '<div class="card"><h3>Répartition des livraisons par entrepôt</h3><p class="text-sm">Part de chaque site sur la période.</p><div id="chartDonut" style="margin-top:10px;"></div></div>' +
-        '<div class="card"><h3>Top livreurs</h3><p class="text-sm">Classement par nombre de livraisons.</p><div id="chartBarLiv" style="margin-top:10px;"></div></div>' +
+        '<div class="card">' + LM.cfgHead("Top livreurs", "Classement par nombre de livraisons.", "topLivreurs") + '<div id="chartBarLiv" style="margin-top:10px;"></div></div>' +
       '</div>' +
       '<div id="punctCharts"></div>' +
       '<div id="bacsSection"></div>' +
@@ -7227,13 +7239,18 @@
     '</div>';
   }
 
+  // Couleur du badge de taux de retard selon les seuils réglables (bouton clé de la ponctualité).
+  function tauxCls(t) {
+    return t >= DB.getReglage("tauxRouge") ? "badge-danger" : (t >= DB.getReglage("tauxOrange") ? "badge-warning" : "badge-success");
+  }
+
   // Lignes « barre segmentée 100 % » (avance / heure / retard) pour un classement par entrepôt ou livreur.
   function punctStackRows(list) {
     var seg = function (cls, n, label) { return n ? '<span class="punct-seg ' + cls + '" style="flex:' + n + ';" title="' + label + ' : ' + n + '"></span>' : ""; };
     return list.map(function (g) {
       var t = g.avance + g.alh + g.ret;
       var tauxRet = t ? g.ret / t * 100 : 0;
-      var cls = tauxRet >= 5 ? "badge-danger" : (tauxRet >= 2 ? "badge-warning" : "badge-success");
+      var cls = tauxCls(tauxRet);
       return '<div class="pc-row"><span class="pc-label" title="' + LM.escapeHtml(g.label) + '">' + LM.escapeHtml(g.label) + '</span>' +
         '<div class="punct-bar pc-bar">' + seg("punct-early", g.avance, "En avance") + seg("punct-ontime", g.alh, "À l'heure") + seg("punct-late", g.ret, "En retard") + '</div>' +
         '<span class="badge ' + cls + ' pc-badge" title="Part de commandes en retard">' + fmtPct(tauxRet) + ' retard</span>' +
@@ -7260,9 +7277,11 @@
     A.nbClients = Object.keys(perClient).length;
     A.nbRecid = Object.keys(perClient).filter(function (k) { return perClient[k] >= 2; }).length;
 
-    var tr = [["≤ 10 min", 0, 10], ["11–20 min", 11, 20], ["21–30 min", 21, 30], ["31–60 min", 31, 60], ["> 60 min", 61, Infinity]];
+    var ts = DB.getReglage("tempsRetard"), tr = [["≤ " + DB.fmtSeuil(ts[0]) + " min", -1, ts[0]]], ti;
+    for (ti = 0; ti < ts.length - 1; ti++) tr.push([(ts[ti] + 1) + "–" + ts[ti + 1] + " min", ts[ti], ts[ti + 1]]);
+    tr.push(["> " + DB.fmtSeuil(ts[ts.length - 1]) + " min", ts[ts.length - 1], Infinity]);
     A.trLabels = tr.map(function (b) { return b[0]; });
-    A.trCounts = tr.map(function (b) { return withT.filter(function (x) { return x.temps >= b[1] && x.temps <= b[2]; }).length; });
+    A.trCounts = tr.map(function (b) { return withT.filter(function (x) { return x.temps > b[1] && x.temps <= b[2]; }).length; });
     if (details.length - withT.length) { A.trLabels.push("Non renseigné"); A.trCounts.push(details.length - withT.length); }
 
     var dist = DB.trancheDefs("distanceClient", "km").map(function (t) { return [t.label, t.min, t.max]; });
@@ -7318,104 +7337,216 @@
 
   LM.retardAnalysis = retardAnalysis;
 
-  // Pop-up « paramétrer les tranches » (bouton clé des cadres) : l'utilisateur fixe les seuils qui
-  // découpent un graphique en tranches. Générique : chaque réglage est décrit dans TRANCHE_CFG et
-  // stocké par DB.setSeuils(clé). onSaved() permet à la page appelante de se redessiner.
-  var TRANCHE_CFG = {
-    distanceClient: {
-      title: "Tranches de distance des clients",
-      unit: "km",
-      intro: "Les clients en retard sont regroupés selon leur distance à l'entrepôt (fiche client). Indiquez les seuils qui séparent les tranches : ils s'appliquent aux pages Analyse et Retards ainsi qu'aux PDF."
-    }
+  // ------------------------------------------------------------------
+  // Pop-up « Paramétrer » (bouton clé des cadres de graphiques). Piloté par deux tables :
+  //  - REGLAGES : description de chaque réglage (liste de seuils, nombre, cases à cocher) ;
+  //  - REGLAGES_MODALS : titre, texte d'aide et réglages réunis dans chaque pop-up.
+  // Les valeurs sont lues / écrites par DB.getReglage / DB.setReglage.
+  // ------------------------------------------------------------------
+  var CRITERES_PIRES = [
+    { key: "cmd", label: "Moins de commandes" }, { key: "bacs", label: "Moins de bacs" },
+    { key: "ret", label: "Plus de retards (en nombre)" }, { key: "taux", label: "Plus fort taux de retard" },
+    { key: "ponct", label: "Moins bonne ponctualité" }
+  ];
+  var REGLAGES = {
+    distanceClient: { type: "seuils", unit: "km", label: "Seuils de distance (km)", hint: "Exemple : 5, 10, 20 donne « < 5 km », « 5–10 km », « 10–20 km » et « ≥ 20 km ».", seed: [5, 10, 20] },
+    tempsRetard: { type: "seuils", unit: "min", style: "temps", int: true, label: "Seuils de durée (minutes)", hint: "Exemple : 10, 20, 30, 60 donne « ≤ 10 min », « 11–20 min », « 21–30 min », « 31–60 min » et « > 60 min ».", seed: [10, 20, 30, 60] },
+    kmJournal: { type: "seuils", unit: "km", auto: true, autoLabel: "Calcul automatique (5 tranches de même largeur selon les données)", label: "Seuils de km", hint: "Exemple : 50, 100, 150 donne « < 50 km », « 50–100 km », « 100–150 km » et « ≥ 150 km ».", seed: [50, 100, 150, 200] },
+    topClients: { type: "number", min: 3, max: 20, int: true, unit: "clients", label: "Nombre de clients affichés" },
+    topMotifs: { type: "number", min: 3, max: 20, int: true, unit: "justificatifs", label: "Nombre de justificatifs affichés" },
+    topLivreurs: { type: "number", min: 3, max: 30, int: true, unit: "livreurs", label: "Nombre de livreurs affichés" },
+    piresJoursN: { type: "number", min: 3, max: 10, int: true, unit: "jours", label: "Nombre de jours listés par critère" },
+    piresJoursCriteres: { type: "checks", min: 1, options: CRITERES_PIRES, label: "Critères affichés" },
+    recidiveSeuil: { type: "number", min: 2, max: 20, int: true, unit: "retards", label: "Un livreur est signalé à partir de", hint: "Nombre de retards signalés sur la période." },
+    tauxOrange: { type: "number", min: 0.1, max: 100, unit: "%", label: "Couleur orange à partir d'un taux de retard de" },
+    tauxRouge: { type: "number", min: 0.1, max: 100, unit: "%", label: "Couleur rouge à partir d'un taux de retard de" },
+    punctMinLiv: { type: "number", min: 1, max: 500, int: true, unit: "commandes", label: "Commandes classées minimum par livreur", hint: "Les livreurs en dessous de ce nombre ne sont pas listés (sauf si aucun n'atteint le minimum)." }
   };
-  function openTranchesModal(key, onSaved) {
-    var cfg = TRANCHE_CFG[key];
-    if (!cfg) return;
-    var vals = DB.getSeuils(key).map(function (v) { return DB.fmtSeuil(v); });
+  function checkTaux(v) { return v.tauxRouge <= v.tauxOrange ? "Le seuil rouge doit être supérieur au seuil orange." : null; }
+  var REGLAGES_MODALS = {
+    distanceClient: { title: "Tranches de distance des clients", intro: "Les clients en retard sont regroupés selon leur distance à l'entrepôt (fiche client). Indiquez les seuils qui séparent les tranches : ils s'appliquent aux pages Analyse et Retards ainsi qu'aux PDF.", fields: ["distanceClient"] },
+    tempsRetard: { title: "Tranches de temps de retard", intro: "Les clients en retard sont regroupés selon la durée de leur retard. Indiquez les seuils (en minutes) qui séparent les tranches : ils s'appliquent à Analyse et aux PDF.", fields: ["tempsRetard"] },
+    kmJournal: { title: "Tranches de kilomètres", intro: "Les journées de livreur (Analyse) et les entrées du journal (Retards) sont regroupées selon leurs km. Par défaut, 5 tranches de même largeur sont calculées d'après vos données ; vous pouvez fixer vos propres seuils.", fields: ["kmJournal"] },
+    topClients: { title: "Top clients", intro: "Nombre de clients affichés dans le classement.", fields: ["topClients"] },
+    topMotifs: { title: "Justificatifs de retard", intro: "Nombre de justificatifs affichés dans les classements (pages Analyse et Retards, PDF d'Analyse).", fields: ["topMotifs"] },
+    topLivreurs: { title: "Top livreurs", intro: "Nombre de livreurs affichés dans le classement (page Analyse et PDF).", fields: ["topLivreurs"] },
+    pires: { title: "Pires jours de la période", intro: "Choisissez les critères affichés et le nombre de jours listés pour chacun (page Analyse et PDF).", fields: ["piresJoursCriteres", "piresJoursN"] },
+    recidive: { title: "Livreurs récidivistes", intro: "Un livreur apparaît dans cette liste lorsqu'il atteint ce nombre de retards signalés sur la période (page Retards et PDF).", fields: ["recidiveSeuil"] },
+    punctEnt: { title: "Ponctualité : couleurs du taux de retard", intro: "Couleur du badge de taux de retard : vert en dessous du seuil orange, orange à partir du seuil orange, rouge à partir du seuil rouge. Appliqué à tous les badges de taux de retard d'Analyse.", fields: ["tauxOrange", "tauxRouge"], check: checkTaux },
+    punctLiv: { title: "Ponctualité par livreur", intro: "Effectif minimum pour lister un livreur et seuils de couleur du badge de taux de retard.", fields: ["punctMinLiv", "tauxOrange", "tauxRouge"], check: checkTaux }
+  };
+
+  function cfgButton(key) {
+    return '<button type="button" class="btn btn-ghost btn-sm btn-icon" data-rgcfg="' + key + '" title="Paramétrer ce cadre" aria-label="Paramétrer ce cadre">' + LM.icon("wrench") + '</button>';
+  }
+  // En-tête de cadre avec titre, sous-titre et bouton clé en haut à droite.
+  function cfgHead(title, sub, key) {
+    return '<div class="card-header" style="margin-bottom:0;align-items:flex-start;"><div><h3>' + title + '</h3><p class="text-sm">' + sub + '</p></div>' + cfgButton(key) + '</div>';
+  }
+  function bindCfg(root, onSaved) {
+    (root || document).querySelectorAll("[data-rgcfg]").forEach(function (b) {
+      if (b.__rgBound) return;
+      b.__rgBound = true;
+      b.addEventListener("click", function () { openReglages(b.getAttribute("data-rgcfg"), onSaved); });
+    });
+  }
+  LM.cfgButton = cfgButton; LM.cfgHead = cfgHead; LM.bindCfg = bindCfg;
+
+  function openReglages(modalKey, onSaved) {
+    var M = REGLAGES_MODALS[modalKey];
+    if (!M) return;
+    var st = {};
     var modalEl = null;
     function q(sel) { return modalEl.querySelector(sel); }
-    // Lecture + contrôle : retourne { ok, nums, msg }
-    function parse() {
-      var nums = [], i, raw, n;
-      if (!vals.length) return { ok: false, msg: "Ajoutez au moins un seuil." };
-      for (i = 0; i < vals.length; i++) {
-        raw = String(vals[i]).replace(",", ".").trim();
-        if (raw === "") return { ok: false, msg: "Renseignez chaque seuil ou supprimez les champs vides." };
-        n = Number(raw);
-        if (!isFinite(n) || n <= 0) return { ok: false, msg: "Chaque seuil doit être un nombre supérieur à 0." };
-        if (nums.indexOf(n) !== -1) return { ok: false, msg: "Deux seuils sont identiques (" + DB.fmtSeuil(n) + ")." };
-        nums.push(n);
+    function fmtList(a) { return a.map(function (v) { return DB.fmtSeuil(v); }); }
+    function loadState(useDefaults) {
+      M.fields.forEach(function (k) {
+        var def = REGLAGES[k], cur = useDefaults ? DB.reglageDefaut(k) : DB.getReglage(k);
+        if (def.type === "seuils") st[k] = { auto: !!def.auto && !cur.length, vals: fmtList(cur.length ? cur : def.seed) };
+        else if (def.type === "number") st[k] = { val: DB.fmtSeuil(cur) };
+        else { var set = {}; cur.forEach(function (c) { set[c] = true; }); st[k] = { set: set }; }
+      });
+    }
+    loadState(false);
+    function num(raw) { return Number(String(raw).replace(",", ".").trim()); }
+    // Contrôle d'un réglage : { ok, value } ou { ok: false, msg }
+    function parseField(k) {
+      var def = REGLAGES[k], S = st[k], i, n, raw;
+      if (def.type === "seuils") {
+        if (S.auto) return { ok: true, value: [] };
+        if (!S.vals.length) return { ok: false, msg: "Ajoutez au moins un seuil." };
+        var nums = [];
+        for (i = 0; i < S.vals.length; i++) {
+          raw = String(S.vals[i]).trim();
+          if (raw === "") return { ok: false, msg: "Renseignez chaque seuil ou supprimez les champs vides." };
+          n = num(raw);
+          if (!isFinite(n) || n <= 0) return { ok: false, msg: "Chaque seuil doit être un nombre supérieur à 0." };
+          if (def.int && Math.floor(n) !== n) return { ok: false, msg: "Les seuils doivent être des nombres entiers." };
+          if (nums.indexOf(n) !== -1) return { ok: false, msg: "Deux seuils sont identiques (" + DB.fmtSeuil(n) + ")." };
+          nums.push(n);
+        }
+        nums.sort(function (a, b) { return a - b; });
+        return { ok: true, value: nums };
       }
-      nums.sort(function (a, b) { return a - b; });
-      return { ok: true, nums: nums };
+      if (def.type === "number") {
+        raw = String(S.val).trim();
+        n = num(raw);
+        if (raw === "" || !isFinite(n)) return { ok: false, msg: "Saisissez un nombre." };
+        if (def.int && Math.floor(n) !== n) return { ok: false, msg: "Saisissez un nombre entier." };
+        if (n < def.min || n > def.max) return { ok: false, msg: "La valeur doit être comprise entre " + DB.fmtSeuil(def.min) + " et " + DB.fmtSeuil(def.max) + "." };
+        return { ok: true, value: n };
+      }
+      var out = def.options.filter(function (o) { return S.set[o.key]; }).map(function (o) { return o.key; });
+      if (out.length < (def.min || 1)) return { ok: false, msg: "Cochez au moins un critère." };
+      return { ok: true, value: out };
     }
-    function labelsOf(nums) {
-      var u = " " + cfg.unit, out = ["< " + DB.fmtSeuil(nums[0]) + u], i;
-      for (i = 0; i < nums.length - 1; i++) out.push(DB.fmtSeuil(nums[i]) + "–" + DB.fmtSeuil(nums[i + 1]) + u);
-      out.push("≥ " + DB.fmtSeuil(nums[nums.length - 1]) + u);
-      return out;
+    function parseAll() {
+      var vals = {}, msg = null;
+      M.fields.forEach(function (k) { var r = parseField(k); if (r.ok) vals[k] = r.value; else if (!msg) msg = r.msg; });
+      if (!msg && M.check) msg = M.check(vals);
+      return { ok: !msg, vals: vals, msg: msg };
     }
-    function renderPreview() {
-      var r = parse(), prev = q("#trPreview"), err = q("#trErr");
-      if (r.ok) {
-        prev.innerHTML = labelsOf(r.nums).map(function (l) { return '<span class="badge badge-info">' + LM.escapeHtml(l) + '</span>'; }).join(" ");
-        err.innerHTML = "";
+    function labelsOf(def, nums) {
+      var u = " " + def.unit, out = [], i;
+      if (def.style === "temps") {
+        out.push("≤ " + DB.fmtSeuil(nums[0]) + u);
+        for (i = 0; i < nums.length - 1; i++) out.push((nums[i] + 1) + "–" + nums[i + 1] + u);
+        out.push("> " + DB.fmtSeuil(nums[nums.length - 1]) + u);
+        return out;
+      }
+      return DB.trancheDefsFrom(nums, def.unit).map(function (t) { return t.label; });
+    }
+    function renderStatus() {
+      M.fields.forEach(function (k) {
+        var def = REGLAGES[k], r = parseField(k), prev = q("#rgPrev-" + k), err = q("#rgErr-" + k);
+        if (prev) {
+          if (r.ok && def.type === "seuils" && !st[k].auto) prev.innerHTML = labelsOf(def, r.value).map(function (l) { return '<span class="badge badge-info">' + LM.escapeHtml(l) + '</span>'; }).join(" ");
+          else if (r.ok && def.type === "seuils") prev.innerHTML = '<span class="text-sm text-faint">Tranches calculées automatiquement.</span>';
+          else prev.innerHTML = '<span class="text-faint text-sm">—</span>';
+        }
+        err.innerHTML = r.ok ? "" : '<span class="sm-ent-hint-bad">' + LM.escapeHtml(r.msg) + '</span>';
+        var add = q("#rgAdd-" + k); if (add) add.disabled = st[k].auto || st[k].vals.length >= 8;
+      });
+      var all = parseAll(), g = q("#rgGlobal");
+      g.innerHTML = (all.ok || !M.check || M.fields.some(function (k) { return !parseField(k).ok; })) ? "" : '<span class="sm-ent-hint-bad">' + LM.escapeHtml(all.msg) + '</span>';
+    }
+    function fieldHtml(k) {
+      var def = REGLAGES[k], S = st[k], h = '<div class="field" id="rgField-' + k + '"><label>' + LM.escapeHtml(def.label) + '</label>';
+      if (def.type === "seuils") {
+        if (def.auto) h += '<label class="checkbox-row" style="margin-bottom:10px;"><input type="checkbox" data-rgauto="' + k + '"' + (S.auto ? ' checked' : '') + ' /><span>' + LM.escapeHtml(def.autoLabel) + '</span></label>';
+        h += '<div id="rgRows-' + k + '">' + S.vals.map(function (v, i) {
+          return '<div class="flex gap-8" style="align-items:center;margin-bottom:8px;"><span class="text-sm text-faint" style="width:62px;">Seuil ' + (i + 1) + '</span>' +
+            '<input type="text" inputmode="decimal" data-rgv="' + k + '|' + i + '" value="' + LM.escapeHtml(v) + '"' + (S.auto ? ' disabled' : '') + ' style="width:120px;" placeholder="ex : 15" />' +
+            '<span class="text-sm">' + def.unit + '</span>' +
+            '<button type="button" class="btn btn-ghost btn-sm btn-icon" data-rgrm="' + k + '|' + i + '"' + (S.auto ? ' disabled' : '') + ' title="Supprimer ce seuil" aria-label="Supprimer ce seuil">' + LM.icon("close") + '</button></div>';
+        }).join("") + '</div>' +
+          '<button type="button" class="btn btn-secondary btn-sm" id="rgAdd-' + k + '" data-rgadd="' + k + '">' + LM.icon("plus") + ' Ajouter un seuil</button>' +
+          '<div class="sm-ent-hint">' + LM.escapeHtml(def.hint || "") + ' Seuils triés automatiquement (8 maximum).</div>' +
+          '<div style="margin-top:10px;"><div class="text-sm text-faint" style="margin-bottom:4px;">Tranches obtenues</div><div id="rgPrev-' + k + '" class="flex gap-8" style="flex-wrap:wrap;"></div></div>';
+      } else if (def.type === "number") {
+        h += '<div class="flex gap-8" style="align-items:center;"><input type="text" inputmode="decimal" data-rgn="' + k + '" value="' + LM.escapeHtml(S.val) + '" style="width:120px;" /><span class="text-sm">' + LM.escapeHtml(def.unit || "") + '</span></div>' +
+          (def.hint ? '<div class="sm-ent-hint">' + LM.escapeHtml(def.hint) + '</div>' : '');
       } else {
-        prev.innerHTML = '<span class="text-faint text-sm">—</span>';
-        err.innerHTML = '<span class="sm-ent-hint-bad">' + LM.escapeHtml(r.msg) + '</span>';
+        h += def.options.map(function (o) {
+          return '<label class="checkbox-row" style="margin-bottom:8px;"><input type="checkbox" data-rgck="' + k + '|' + o.key + '"' + (S.set[o.key] ? ' checked' : '') + ' /><span>' + LM.escapeHtml(o.label) + '</span></label>';
+        }).join("");
       }
-      q("#trAdd").disabled = vals.length >= 8;
+      return h + '<div id="rgErr-' + k + '" class="sm-ent-hint"></div></div>';
     }
-    function renderRows(focusLast) {
-      var host = q("#trRows");
-      host.innerHTML = vals.map(function (v, i) {
-        return '<div class="flex gap-8" style="align-items:center;margin-bottom:8px;">' +
-          '<span class="text-sm text-faint" style="width:62px;">Seuil ' + (i + 1) + '</span>' +
-          '<input type="text" inputmode="decimal" data-trv="' + i + '" value="' + LM.escapeHtml(v) + '" style="width:120px;" placeholder="ex : 15" />' +
-          '<span class="text-sm">' + cfg.unit + '</span>' +
-          '<button type="button" class="btn btn-ghost btn-sm btn-icon" data-trrm="' + i + '" title="Supprimer ce seuil" aria-label="Supprimer ce seuil">' + LM.icon("close") + '</button></div>';
-      }).join("");
-      host.querySelectorAll("[data-trv]").forEach(function (inp) {
-        inp.addEventListener("input", function () { vals[Number(inp.getAttribute("data-trv"))] = inp.value; renderPreview(); });
-        inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); q("#trSave").click(); } });
+    function renderAll(focus) {
+      var host = q("#rgBody");
+      host.innerHTML = M.fields.map(fieldHtml).join("") + '<div id="rgGlobal" class="sm-ent-hint"></div>';
+      host.querySelectorAll("[data-rgv]").forEach(function (inp) {
+        var p = inp.getAttribute("data-rgv").split("|");
+        inp.addEventListener("input", function () { st[p[0]].vals[Number(p[1])] = inp.value; renderStatus(); });
+        inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); q("#rgSave").click(); } });
       });
-      host.querySelectorAll("[data-trrm]").forEach(function (b) {
-        b.addEventListener("click", function () { vals.splice(Number(b.getAttribute("data-trrm")), 1); renderRows(false); });
+      host.querySelectorAll("[data-rgrm]").forEach(function (b) {
+        var p = b.getAttribute("data-rgrm").split("|");
+        b.addEventListener("click", function () { st[p[0]].vals.splice(Number(p[1]), 1); renderAll(); });
       });
-      if (focusLast) { var all = host.querySelectorAll("[data-trv]"); if (all.length) all[all.length - 1].focus(); }
-      renderPreview();
+      host.querySelectorAll("[data-rgadd]").forEach(function (b) {
+        b.addEventListener("click", function () { var k = b.getAttribute("data-rgadd"); if (st[k].vals.length < 8) { st[k].vals.push(""); renderAll(k); } });
+      });
+      host.querySelectorAll("[data-rgauto]").forEach(function (c) {
+        c.addEventListener("change", function () { st[c.getAttribute("data-rgauto")].auto = c.checked; renderAll(); });
+      });
+      host.querySelectorAll("[data-rgn]").forEach(function (inp) {
+        inp.addEventListener("input", function () { st[inp.getAttribute("data-rgn")].val = inp.value; renderStatus(); });
+        inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); q("#rgSave").click(); } });
+      });
+      host.querySelectorAll("[data-rgck]").forEach(function (c) {
+        var p = c.getAttribute("data-rgck").split("|");
+        c.addEventListener("change", function () { st[p[0]].set[p[1]] = c.checked; renderStatus(); });
+      });
+      if (focus) { var all = host.querySelectorAll('[data-rgv^="' + focus + '|"]'); if (all.length) all[all.length - 1].focus(); }
+      renderStatus();
     }
     LM.openModal({
-      title: LM.escapeHtml(cfg.title),
-      bodyHtml:
-        '<p class="text-sm" style="margin:0 0 14px;">' + LM.escapeHtml(cfg.intro) + '</p>' +
-        '<div class="field"><label>Seuils (' + cfg.unit + ')</label><div id="trRows"></div>' +
-          '<button type="button" class="btn btn-secondary btn-sm" id="trAdd">' + LM.icon("plus") + ' Ajouter un seuil</button>' +
-          '<div class="sm-ent-hint">Les seuils sont triés automatiquement. 8 seuils maximum.</div></div>' +
-        '<div class="field mb-0"><label>Tranches obtenues</label><div id="trPreview" class="flex gap-8" style="flex-wrap:wrap;"></div><div id="trErr" class="sm-ent-hint"></div></div>',
+      title: LM.escapeHtml(M.title),
+      bodyHtml: '<p class="text-sm" style="margin:0 0 14px;">' + LM.escapeHtml(M.intro) + '</p><div id="rgBody"></div>',
       footerHtml:
-        '<button type="button" class="btn btn-ghost" id="trReset" style="margin-right:auto;">Réinitialiser (' + DB.seuilsDefaut(key).map(DB.fmtSeuil).join(" / ") + ')</button>' +
-        '<button type="button" class="btn btn-secondary" id="trCancel">Annuler</button>' +
-        '<button type="button" class="btn btn-primary" id="trSave">' + LM.icon("check") + ' Enregistrer</button>',
+        '<button type="button" class="btn btn-ghost" id="rgReset" style="margin-right:auto;">Réinitialiser</button>' +
+        '<button type="button" class="btn btn-secondary" id="rgCancel">Annuler</button>' +
+        '<button type="button" class="btn btn-primary" id="rgSave">' + LM.icon("check") + ' Enregistrer</button>',
       onMount: function (modal) {
         modalEl = modal;
-        q("#trCancel").addEventListener("click", LM.closeModal);
-        q("#trAdd").addEventListener("click", function () { if (vals.length < 8) { vals.push(""); renderRows(true); } });
-        q("#trReset").addEventListener("click", function () { vals = DB.seuilsDefaut(key).map(function (v) { return DB.fmtSeuil(v); }); renderRows(false); });
-        q("#trSave").addEventListener("click", function () {
-          var r = parse();
+        q("#rgCancel").addEventListener("click", LM.closeModal);
+        q("#rgReset").addEventListener("click", function () { loadState(true); renderAll(); });
+        q("#rgSave").addEventListener("click", function () {
+          var r = parseAll();
           if (!r.ok) { LM.toast(r.msg, "danger"); return; }
-          DB.setSeuils(key, r.nums);
-          DB.logHistorique("Analyse", "modification", cfg.title + " : " + labelsOf(r.nums).join(" · "));
-          LM.toast("Tranches enregistrées.", "success");
+          M.fields.forEach(function (k) { DB.setReglage(k, r.vals[k]); });
+          DB.logHistorique("Analyse", "modification", "Paramétrage « " + M.title + " » modifié");
+          LM.toast("Paramètres enregistrés.", "success");
           LM.closeModal();
           if (typeof onSaved === "function") onSaved();
         });
-        renderRows(false);
+        renderAll();
       }
     });
   }
-  LM.openTranchesModal = openTranchesModal;
+  LM.openReglages = openReglages;
 
   // Ponctualité regroupée par entrepôt et par livreur (entrées dont la ponctualité est renseignée).
   function punctGroups(rows) {
@@ -7458,11 +7589,12 @@
         '<div class="card"><h3>Répartition de la ponctualité</h3><p class="text-sm">Part de chaque catégorie sur la période.</p><div id="chartPunctDonut" style="margin-top:10px;"></div></div>' +
       '</div>';
       var G = punctGroups(rows);
-      var livBig = G.livs.filter(function (g) { return g.avance + g.alh + g.ret >= 10; });
+      var minLiv = DB.getReglage("punctMinLiv");
+      var livBig = G.livs.filter(function (g) { return g.avance + g.alh + g.ret >= minLiv; });
       var livList = (livBig.length ? livBig : G.livs).slice(0, 8);
       html += '<div class="grid grid-2">' +
-        '<div class="card"><h3>Ponctualité par entrepôt</h3><p class="text-sm">Du plus au moins en retard · nombre de commandes classées à droite.</p><div class="pc-list" style="margin-top:10px;">' + punctStackRows(G.ents) + '</div></div>' +
-        '<div class="card"><h3>Ponctualité par livreur</h3><p class="text-sm">' + (livBig.length ? "Livreurs avec au moins 10 commandes classées, du plus au moins en retard." : "Du plus au moins en retard (peu de commandes classées).") + '</p><div class="pc-list" style="margin-top:10px;">' + punctStackRows(livList) + '</div></div>' +
+        '<div class="card">' + LM.cfgHead("Ponctualité par entrepôt", "Du plus au moins en retard · nombre de commandes classées à droite.", "punctEnt") + '<div class="pc-list" style="margin-top:10px;">' + punctStackRows(G.ents) + '</div></div>' +
+        '<div class="card">' + LM.cfgHead("Ponctualité par livreur", (livBig.length ? "Livreurs avec au moins " + minLiv + " commandes classées, du plus au moins en retard." : "Du plus au moins en retard (peu de commandes classées)."), "punctLiv") + '<div class="pc-list" style="margin-top:10px;">' + punctStackRows(livList) + '</div></div>' +
       '</div>';
     }
 
@@ -7470,13 +7602,12 @@
       html += '<div class="card-header" style="margin:4px 0 12px;"><div><h3 style="margin:0;">Analyse des retards</h3><p class="text-sm" style="margin:2px 0 0;">Temps de retard, motifs, distance des clients et jours de la semaine.</p></div></div>' +
         '<div class="grid grid-4" id="retKpis" style="margin-bottom:22px;"></div>' +
         '<div class="grid grid-2">' +
-          '<div class="card"><h3>Temps de retard</h3><p class="text-sm">Nombre de clients en retard par tranche de durée.</p><div id="chartRetTemps" style="margin-top:10px;"></div></div>' +
-          '<div class="card"><div class="card-header" style="margin-bottom:0;align-items:flex-start;"><div><h3>Retards selon la distance du client</h3><p class="text-sm">Distance du client à l\'entrepôt (fiche client).</p></div>' +
-            '<button type="button" class="btn btn-ghost btn-sm btn-icon" id="btnCfgDistClient" title="Paramétrer les tranches de distance" aria-label="Paramétrer les tranches de distance">' + LM.icon("wrench") + '</button></div><div id="chartRetDist" style="margin-top:10px;"></div></div>' +
+          '<div class="card">' + LM.cfgHead("Temps de retard", "Nombre de clients en retard par tranche de durée.", "tempsRetard") + '<div id="chartRetTemps" style="margin-top:10px;"></div></div>' +
+          '<div class="card">' + LM.cfgHead("Retards selon la distance du client", "Distance du client à l\'entrepôt (fiche client).", "distanceClient") + '<div id="chartRetDist" style="margin-top:10px;"></div></div>' +
         '</div>' +
         '<div class="grid grid-2">' +
           '<div class="card"><h3>Retards par jour de la semaine</h3><p class="text-sm">Part de livraisons en retard (retards signalés ÷ livraisons).</p><div id="chartRetWd" style="margin-top:10px;"></div></div>' +
-          '<div class="card"><h3>Motifs de retard les plus fréquents</h3><p class="text-sm">Justificatifs saisis pour les clients en retard.</p><div id="retMotifs" style="margin-top:10px;"></div></div>' +
+          '<div class="card">' + LM.cfgHead("Motifs de retard les plus fréquents", "Justificatifs saisis pour les clients en retard.", "topMotifs") + '<div id="retMotifs" style="margin-top:10px;"></div></div>' +
         '</div>' +
         '<div class="grid grid-2">' +
           '<div class="card"><h3>Temporalité pour badger</h3><p class="text-sm">Le livreur a-t-il badgé avant, pendant ou après le créneau ? (clients en retard)</p><div id="chartRetBadge" style="margin-top:10px;"></div></div>' +
@@ -7484,8 +7615,6 @@
         '</div>';
     }
     host.innerHTML = html;
-    var cfgBtn = document.getElementById("btnCfgDistClient");
-    if (cfgBtn) cfgBtn.addEventListener("click", function () { openTranchesModal("distanceClient", function () { renderPunctCharts(rows); }); });
 
     if (s.total) {
       var byDay = {};
@@ -7524,7 +7653,7 @@
         yFormat: function (v) { return (Math.round(v * 100) / 100).toLocaleString("fr-FR") + " %"; },
         height: 240
       });
-      var mList = A.motifs.slice(0, 6);
+      var mList = A.motifs.slice(0, DB.getReglage("topMotifs"));
       var mMax = mList.length ? mList[0].n : 1;
       document.getElementById("retMotifs").innerHTML = mList.length ? mList.map(function (m, i) {
         return '<div class="rk-row"><span class="rk-rank">' + (i + 1) + '</span><span class="rk-label">' + LM.escapeHtml(m.label) + '</span><span class="rk-bar"><span class="rk-bar-fill" style="width:' + Math.max(2, Math.round(m.n / mMax * 100)) + '%"></span></span><strong class="rk-val">' + m.n + '</strong></div>';
@@ -7566,6 +7695,13 @@
   // Cinq tranches de km de même largeur (arrondie à 5 km) couvrant les valeurs données. Partagée avec
   // la page Retards (LM.kmBins).
   function kmBins(values) {
+    var custom = DB.getReglage("kmJournal");
+    if (custom.length) {
+      var defs = DB.trancheDefsFrom(custom, "km"), cnt = defs.map(function () { return 0; });
+      var idx = function (v) { for (var i = defs.length - 1; i >= 0; i--) { if (v >= defs[i].min) return i; } return 0; };
+      values.forEach(function (v) { cnt[idx(v)]++; });
+      return { labels: defs.map(function (d) { return d.label; }), counts: cnt, step: null, index: idx };
+    }
     if (!values.length) return { labels: [], counts: [], step: 5, index: function () { return 0; } };
     var max = Math.max.apply(null, values);
     var step = Math.max(5, Math.ceil(max / 25) * 5);
@@ -7699,15 +7835,17 @@
       taux: totCmd ? totRet / totCmd * 100 : 0,
       ponct: totPT ? totPA / totPT * 100 : null
     };
+    var N = DB.getReglage("piresJoursN"), crit = DB.getReglage("piresJoursCriteres");
     var asc = function (list, f) { return list.slice().sort(function (a, b) { return (a[f] - b[f]) || (b.cmd - a.cmd) || (a.date < b.date ? 1 : -1); }); };
-    W.cmd = asc(days, "cmd").slice(0, 5);
-    W.bacs = asc(withBacs, "bacs").slice(0, 5);
-    W.ret = days.filter(function (d) { return d.ret > 0; }).sort(function (a, b) { return (b.ret - a.ret) || (b.taux - a.taux) || (a.date < b.date ? 1 : -1); }).slice(0, 5);
-    W.taux = days.filter(function (d) { return d.ret > 0; }).sort(function (a, b) { return (b.taux - a.taux) || (b.ret - a.ret) || (a.date < b.date ? 1 : -1); }).slice(0, 5);
-    W.ponct = days.filter(function (d) { return d.pt > 0; }).sort(function (a, b) { return (a.ponct - b.ponct) || (b.pt - a.pt) || (a.date < b.date ? 1 : -1); }).slice(0, 5);
+    W.N = N;
+    W.cmd = asc(days, "cmd").slice(0, N);
+    W.bacs = asc(withBacs, "bacs").slice(0, N);
+    W.ret = days.filter(function (d) { return d.ret > 0; }).sort(function (a, b) { return (b.ret - a.ret) || (b.taux - a.taux) || (a.date < b.date ? 1 : -1); }).slice(0, N);
+    W.taux = days.filter(function (d) { return d.ret > 0; }).sort(function (a, b) { return (b.taux - a.taux) || (b.ret - a.ret) || (a.date < b.date ? 1 : -1); }).slice(0, N);
+    W.ponct = days.filter(function (d) { return d.pt > 0; }).sort(function (a, b) { return (a.ponct - b.ponct) || (b.pt - a.pt) || (a.date < b.date ? 1 : -1); }).slice(0, N);
     // Jours de la semaine les plus souvent présents dans ces classements (chaque date comptée une fois).
     var seen = {}, wdc = {};
-    [W.cmd, W.bacs, W.ret, W.taux, W.ponct].forEach(function (l) { l.forEach(function (d) { if (!seen[d.date]) { seen[d.date] = true; var k = new Date(d.date + "T12:00:00").getDay(); wdc[k] = (wdc[k] || 0) + 1; } }); });
+    [["cmd", W.cmd], ["bacs", W.bacs], ["ret", W.ret], ["taux", W.taux], ["ponct", W.ponct]].filter(function (pr) { return crit.indexOf(pr[0]) !== -1; }).map(function (pr) { return pr[1]; }).forEach(function (l) { l.forEach(function (d) { if (!seen[d.date]) { seen[d.date] = true; var k = new Date(d.date + "T12:00:00").getDay(); wdc[k] = (wdc[k] || 0) + 1; } }); });
     W.weekdays = Object.keys(wdc).map(function (k) { return { label: JOUR_COURT[k], n: wdc[k] }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 3);
     return W;
   }
@@ -7721,6 +7859,7 @@
   // Définition commune (page + PDF) des cinq classements de pires jours.
   function worstDayLists(W) {
     var pct = function (n) { return fmt1(n) + " %"; };
+    var crit = DB.getReglage("piresJoursCriteres");
     return [
       { key: "cmd", title: "Moins de commandes", list: W.cmd, val: function (d) { return DB.fmtNum(d.cmd); }, num: function (d) { return d.cmd; },
         sub: function (d) { return gapTxt(d.cmd, W.avg.cmd) + " (moyenne " + DB.fmtNum(Math.round(W.avg.cmd)) + ")"; }, empty: "Aucun jour." },
@@ -7732,7 +7871,7 @@
         sub: function (d) { return d.ret + " retard" + (d.ret > 1 ? "s" : "") + " sur " + DB.fmtNum(d.cmd) + " commandes (moyenne " + pct(W.avg.taux) + ")"; }, empty: "Aucun retard signalé." },
       { key: "ponct", title: "Moins bonne ponctualité", list: W.ponct, val: function (d) { return pct(d.ponct); }, num: function (d) { return 100 - d.ponct; },
         sub: function (d) { return DB.fmtNum(d.pt) + " commandes classées, dont " + d.pr + " en retard" + (W.avg.ponct != null ? " (moyenne " + pct(W.avg.ponct) + ")" : ""); }, empty: "Ponctualité non renseignée." }
-    ];
+    ].filter(function (L) { return crit.indexOf(L.key) !== -1; });
   }
 
   function renderWorstDays(rows) {
@@ -7742,7 +7881,7 @@
     if (!W.nbJours) { host.innerHTML = '<h3>Pires jours de la période</h3><p class="text-sm text-faint" style="margin:0;">Aucune livraison sur cette période.</p>'; return; }
     var lists = worstDayLists(W);
     host.innerHTML =
-      '<div class="card-header"><div><h3 style="margin:0;">Pires jours de la période</h3><p class="text-sm" style="margin:2px 0 0;">Les 5 jours les plus faibles selon chaque critère, comparés à la moyenne des ' + W.nbJours + ' jour' + (W.nbJours > 1 ? 's' : '') + ' d\'activité.</p></div></div>' +
+      '<div class="card-header"><div><h3 style="margin:0;">Pires jours de la période</h3><p class="text-sm" style="margin:2px 0 0;">Les ' + W.N + ' jours les plus faibles selon chaque critère, comparés à la moyenne des ' + W.nbJours + ' jour' + (W.nbJours > 1 ? 's' : '') + ' d\'activité.</p></div>' + LM.cfgButton("pires") + '</div>' +
       '<div class="rk-grid">' + lists.map(function (L) {
         var max = L.list.length ? Math.max.apply(null, L.list.map(L.num)) : 1;
         return '<div><h4 class="rk-title">' + L.title + '</h4>' + (L.list.length ? L.list.map(function (d, i) {
@@ -7813,7 +7952,7 @@
         '<div class="card"><h3>Km par entrepôt</h3><p class="text-sm">Kilomètres parcourus au départ de chaque site.</p><div id="chartKmEnt" style="margin-top:10px;"></div></div>' +
       '</div>' +
       '<div class="grid grid-2">' +
-        '<div class="card"><h3>Répartition des journées par distance</h3><p class="text-sm">Nombre de journées de livreur par tranche de km parcourus.</p><div id="chartKmBins" style="margin-top:10px;"></div></div>' +
+        '<div class="card">' + LM.cfgHead("Répartition des journées par distance", "Nombre de journées de livreur par tranche de km parcourus.", "kmJournal") + '<div id="chartKmBins" style="margin-top:10px;"></div></div>' +
         '<div class="card"><h3>Km moyens par jour de la semaine</h3><p class="text-sm">Total de l\'équipe, moyenne sur les jours saisis.</p><div id="chartKmWd" style="margin-top:10px;"></div></div>' +
       '</div>' +
       '<div class="grid grid-2">' +
@@ -7888,7 +8027,7 @@
       if (!byLiv[k]) byLiv[k] = { label: livreurLabel(r), liv: 0 };
       byLiv[k].liv += Number(r.nbLivraisons) || 0;
     });
-    var livList = Object.keys(byLiv).map(function (k) { return byLiv[k]; }).sort(function (a, b) { return b.liv - a.liv; }).slice(0, 8);
+    var livList = Object.keys(byLiv).map(function (k) { return byLiv[k]; }).sort(function (a, b) { return b.liv - a.liv; }).slice(0, DB.getReglage("topLivreurs"));
     LMCharts.barChart(document.getElementById("chartBarLiv"), {
       labels: livList.map(function (l) { return l.label; }),
       series: [{ name: "Livraisons", data: livList.map(function (l) { return l.liv; }) }],
@@ -7900,6 +8039,7 @@
     renderDistSection(rows);
     renderRankings();
     renderWorstDays(rows);
+    LM.bindCfg(document, renderCharts);
   }
 
   // Export Excel de la période : journal détaillé + synthèses par entrepôt et par livreur.
@@ -7985,7 +8125,7 @@
           return '<div class="rk-row"><span class="rk-label rk-label-wd">' + x.label + '</span>' + bar(x.avg / maxAvg * 100) + '<strong class="rk-val">' + DB.fmtNum(Math.round(x.avg)) + '</strong></div>';
         }).join("") + '</div>' +
         '<div><h4 class="rk-title">Entrepôts en difficulté</h4>' + ents.slice(0, 5).map(function (e, i) {
-          var cls = e.taux >= 5 ? "badge-danger" : (e.taux >= 2 ? "badge-warning" : "badge-success");
+          var cls = tauxCls(e.taux);
           return '<div class="rk-row"><span class="rk-rank">' + (i + 1) + '</span><span class="rk-label">' + LM.escapeHtml(e.label) + '</span><span class="badge ' + cls + '" title="Retards signalés / livraisons">' + e.taux.toFixed(1).replace(".", ",") + ' % retards</span>' + (e.inc ? '<span class="text-faint text-sm">' + DB.fmtNum(e.inc) + ' incident(s)</span>' : '') + '</div>';
         }).join("") + '<p class="hint" style="margin-top:6px;">Taux = retards signalés (page Retards) ÷ livraisons de la période.</p></div>' +
       '</div>';
@@ -8337,7 +8477,7 @@
       body += '<div class="pr-section-title">Pires jours de la période</div>';
       if (!WA.nbJours) body += '<p class="pr-empty">Aucune livraison sur cette période.</p>';
       else {
-        body += '<p class="pr-desc" style="margin-bottom:8px;">Les 5 jours les plus faibles selon chaque critère, comparés à la moyenne de la période (' + WA.nbJours + ' jour(s) avec livraisons).</p>' +
+        body += '<p class="pr-desc" style="margin-bottom:8px;">Les ' + WA.N + ' jours les plus faibles selon chaque critère, comparés à la moyenne de la période (' + WA.nbJours + ' jour(s) avec livraisons).</p>' +
           '<div class="pr-two">' + worstDayLists(WA).map(function (L) {
             return '<div class="pr-avoid"><div class="pr-sub">' + L.title + '</div>' + (L.list.length ?
               '<table class="pr-table"><thead><tr><th>#</th><th>Jour</th><th class="num">Valeur</th><th>Détail</th></tr></thead><tbody>' +
@@ -8390,7 +8530,7 @@
           '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Taux de retard par jour de la semaine</div>' +
             LM.prBars(A.wdLabels.map(function (l, i) { return { label: l, value: A.wdValues[i], text: fmtPct(A.wdValues[i]), color: COL.late }; })) + '</div>' +
           '<div class="pr-avoid"><div class="pr-sub">Motifs de retard les plus fréquents</div>' +
-            (A.motifs.length ? LM.prBars(A.motifs.slice(0, 8).map(function (m) { return { label: m.label, value: m.n, text: m.n }; })) : '<p class="pr-desc">Aucun justificatif renseigné.</p>') + '</div></div>' +
+            (A.motifs.length ? LM.prBars(A.motifs.slice(0, DB.getReglage("topMotifs")).map(function (m) { return { label: m.label, value: m.n, text: m.n }; })) : '<p class="pr-desc">Aucun justificatif renseigné.</p>') + '</div></div>' +
           (A.badgeKnown ? '<div class="pr-avoid"><div class="pr-sub">Temporalité pour badger (clients en retard)</div>' +
             LM.prBars(A.badge.map(function (b) { return { label: b.label, value: b.n, text: b.n + " (" + Math.round(b.n / A.details.length * 100) + " %)" + (b.avg != null ? " · " + b.avg + " min" : ""), color: COL.late }; })) + '</div>' : '');
       }
@@ -10983,6 +11123,336 @@
     return Object.keys(byLiv).map(function (id) { return { id: id, bacs: byLiv[id] }; }).sort(function (a, b) { return b.bacs - a.bacs; });
   }
 
+
+  // ------------------------------------------------------------------
+  // Comparateur de livreurs (bouton « Comparer ») : livreur vs livreur ou livreur vs équipe.
+  // Les indicateurs sont calculés sur la période du pop-up pour tous les livreurs ayant des
+  // livraisons, ce qui donne la moyenne de l'équipe, les rangs et la note globale.
+  // ------------------------------------------------------------------
+  function cmpFmt(v, d) { return Number(v).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d }); }
+  var CMP_METRICS = [
+    { grp: "Activité", k: "liv", label: "Livraisons", best: "high", dec: 0, f: function (v) { return cmpFmt(v, 0); } },
+    { k: "bacs", label: "Bacs livrés", best: "high", dec: 0, f: function (v) { return cmpFmt(v, 0); } },
+    { k: "bacsJ", label: "Bacs par jour travaillé", best: "high", dec: 1, f: function (v) { return cmpFmt(v, 1); } },
+    { k: "km", label: "Kilomètres parcourus", best: "none", dec: 0, f: function (v) { return cmpFmt(v, 0) + " km"; } },
+    { grp: "Qualité de service", k: "taux", label: "Taux de retard", best: "low", dec: 1, f: function (v) { return cmpFmt(v, 1) + " %"; } },
+    { k: "ponct", label: "Ponctualité", best: "high", dec: 1, f: function (v) { return cmpFmt(v, 1) + " %"; } },
+    { k: "retMoy", label: "Retard moyen", best: "low", dec: 0, f: function (v) { return cmpFmt(v, 0) + " min"; } },
+    { grp: "Régularité et efficacité", k: "jours", label: "Jours travaillés", best: "high", dec: 0, f: function (v) { return cmpFmt(v, 0); } },
+    { k: "kmLiv", label: "Km par livraison", best: "low", dec: 1, f: function (v) { return cmpFmt(v, 1) + " km"; } }
+  ];
+  var CMP_COL_A = "var(--color-primary)", CMP_COL_B = "var(--color-warning)";
+  var cmp = { mode: "liv", a: null, b: null, preset: "30j", start: null, end: null };
+
+  function cmpRange(preset) {
+    var end = new Date(), start = new Date();
+    if (preset === "7j") start.setDate(end.getDate() - 6);
+    else if (preset === "30j") start.setDate(end.getDate() - 29);
+    else if (preset === "90j") start.setDate(end.getDate() - 89);
+    else if (preset === "mois_courant") start = new Date(end.getFullYear(), end.getMonth(), 1);
+    else if (preset === "mois_dernier") { start = new Date(end.getFullYear(), end.getMonth() - 1, 1); end = new Date(end.getFullYear(), end.getMonth(), 0); }
+    return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
+  }
+  function cmpRound(v, d) { var p = Math.pow(10, d); return Math.round(v * p) / p; }
+
+  // Statistiques de tous les livreurs ayant des livraisons sur la période + moyenne de l'équipe.
+  function cmpStats(start, end) {
+    var by = {};
+    DB.list("livraisons").forEach(function (r) {
+      if (!r.livreurId || r.date < start || r.date > end || !DB.get("livreurs", r.livreurId)) return;
+      var g = by[r.livreurId] = by[r.livreurId] || { id: r.livreurId, liv: 0, bacs: 0, km: 0, ret: 0, av: 0, ah: 0, days: {}, ts: [] };
+      g.liv += Number(r.nbLivraisons) || 0; g.bacs += Number(r.nbBacs) || 0; g.km += Number(r.km) || 0;
+      g.av += Number(r.nbEnAvance) || 0; g.ah += Number(r.nbALHeure) || 0; g.days[r.date] = true;
+      var rt = DB.retardPourLivraison(r.id);
+      if (rt && !rt.aucunRetard) {
+        g.ret += Number(rt.nbLivraisonsRetard) || 0;
+        (rt.clients || []).forEach(function (c) { var t = Number(c.tempsRetard); if (c.tempsRetard != null && c.tempsRetard !== "" && isFinite(t)) g.ts.push(t); });
+      }
+    });
+    var list = Object.keys(by).map(function (id) {
+      var g = by[id], nj = Object.keys(g.days).length, cl = g.av + g.ah + g.ret;
+      g.nom = DB.livreurNomComplet(DB.get("livreurs", id));
+      g.jours = nj; g.bacsJ = nj ? g.bacs / nj : 0; g.kmLiv = g.liv ? g.km / g.liv : null;
+      g.taux = g.liv ? g.ret / g.liv * 100 : 0;
+      g.ponct = cl ? (g.av + g.ah) / cl * 100 : null;
+      g.retMoy = g.ts.length ? g.ts.reduce(function (a, x) { return a + x; }, 0) / g.ts.length : null;
+      return g;
+    }).filter(function (g) { return g.liv > 0; }).sort(function (a, b) { return b.bacs - a.bacs; });
+    var avg = {};
+    CMP_METRICS.forEach(function (m) {
+      var vals = list.map(function (s) { return s[m.k]; }).filter(function (v) { return v != null; });
+      avg[m.k] = vals.length ? vals.reduce(function (a, x) { return a + x; }, 0) / vals.length : null;
+    });
+    return { list: list, avg: avg };
+  }
+  function cmpFind(S, id) { for (var i = 0; i < S.list.length; i++) { if (S.list[i].id === id) return S.list[i]; } return null; }
+  function cmpRank(S, s) { return S.list.map(function (x) { return x.id; }).indexOf(s.id) + 1; }
+  // Note globale sur 5 : 35 % de base + 65 % selon la position moyenne du livreur sur chaque critère.
+  function cmpScore(S, s) {
+    var arr = [];
+    CMP_METRICS.forEach(function (m) {
+      if (m.best === "none" || s[m.k] == null) return;
+      var vals = S.list.map(function (x) { return x[m.k]; }).filter(function (v) { return v != null; });
+      var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+      if (mx === mn) return;
+      var r = (s[m.k] - mn) / (mx - mn);
+      arr.push(m.best === "low" ? 1 - r : r);
+    });
+    if (!arr.length) return 2.5;
+    return 5 * (0.35 + 0.65 * arr.reduce(function (a, x) { return a + x; }, 0) / arr.length);
+  }
+  function cmpStars(score) {
+    var p = Math.round(score * 2) / 2 / 5 * 100;
+    return '<span class="cmp-stars" style="--p:' + p + '%;">★★★★★</span> <span class="cmp-sub" style="letter-spacing:0;">' + cmpFmt(score, 1) + ' / 5</span>';
+  }
+  function cmpInitials(nom) { return nom.split(" ").map(function (w) { return w.charAt(0); }).join("").slice(0, 2).toUpperCase(); }
+  function cmpOrd(n) { return n + (n === 1 ? "er" : "e"); }
+  // +1 si A est meilleur, -1 si B est meilleur, 0 sinon (égalité ou critère neutre)
+  function cmpDuel(m, va, vb) {
+    if (m.best === "none" || va == null || vb == null) return 0;
+    var a = cmpRound(va, m.dec), b = cmpRound(vb, m.dec);
+    if (a === b) return 0;
+    return ((m.best === "high") === (a > b)) ? 1 : -1;
+  }
+  function cmpDuelTotals(A, B) {
+    var t = { a: 0, b: 0, n: 0 };
+    CMP_METRICS.forEach(function (m) { var d = cmpDuel(m, A[m.k], B[m.k]); if (d > 0) t.a++; else if (d < 0) t.b++; else t.n++; });
+    return t;
+  }
+
+  function openComparePopup(startLivreurId) {
+    var h = LM.escapeHtml;
+    cmp.mode = "liv"; cmp.a = startLivreurId; cmp.b = null;
+    cmp.preset = period.preset; cmp.start = period.start; cmp.end = period.end;
+    var modalEl = null;
+    function q(sel) { return modalEl.querySelector(sel); }
+    var PRESETS = [["7j", "7 j"], ["30j", "30 j"], ["90j", "90 j"], ["mois_courant", "Mois en cours"], ["mois_dernier", "Mois dernier"], ["custom", "Personnalisée"]];
+
+    function selectHtml(which, S, cur) {
+      var all = DB.list("livreurs").slice().sort(function (a, b) { return DB.livreurNomComplet(a).localeCompare(DB.livreurNomComplet(b), "fr"); });
+      return '<select class="cmp-select" data-cmpsel="' + which + '" aria-label="Changer de livreur"><option value="">Changer…</option>' +
+        all.map(function (l) { return '<option value="' + l.id + '"' + (cur && cur.id === l.id ? ' disabled' : '') + '>' + h(DB.livreurNomComplet(l)) + (cmpFind(S, l.id) ? '' : ' (aucune donnée)') + '</option>'; }).join("") + '</select>';
+    }
+    function cardHtml(which, S, s, id, col, right) {
+      if (!s) {
+        var l = DB.get("livreurs", id);
+        return '<div class="cmp-card' + (right ? ' right' : '') + '" style="--cmp-col:' + col + ';"><div class="cmp-avatar">' + h(l ? cmpInitials(DB.livreurNomComplet(l)) : "?") + '</div>' +
+          '<div style="flex:1;min-width:0;"><div class="cmp-name">' + h(l ? DB.livreurNomComplet(l) : "Livreur") + '</div><div class="cmp-sub">Aucune livraison sur cette période.</div></div><div>' + selectHtml(which, S, null) + '</div></div>';
+      }
+      return '<div class="cmp-card' + (right ? ' right' : '') + '" style="--cmp-col:' + col + ';"><div class="cmp-avatar">' + h(cmpInitials(s.nom)) + '</div>' +
+        '<div style="flex:1;min-width:0;"><div class="cmp-name">' + h(s.nom) + '</div>' +
+        '<div class="cmp-sub">Rang équipe : <strong style="color:var(--color-text);">' + cmpOrd(cmpRank(S, s)) + ' / ' + S.list.length + '</strong> (bacs livrés)</div>' +
+        '<div>' + cmpStars(cmpScore(S, s)) + '</div></div><div>' + selectHtml(which, S, s) + '</div></div>';
+    }
+
+    function topHtml() {
+      return '<div class="cmp-top"><div class="cmp-seg">' +
+          '<button type="button" class="btn btn-sm ' + (cmp.mode === "liv" ? 'btn-primary' : 'btn-ghost') + '" data-cmpmode="liv">Livreur vs livreur</button>' +
+          '<button type="button" class="btn btn-sm ' + (cmp.mode === "team" ? 'btn-primary' : 'btn-ghost') + '" data-cmpmode="team">Livreur vs équipe</button></div>' +
+        '<div class="cmp-per"><span class="text-sm text-faint">Période</span>' +
+          PRESETS.map(function (p) { return '<button type="button" class="btn btn-sm ' + (cmp.preset === p[0] ? 'btn-primary' : 'btn-secondary') + '" data-cmpper="' + p[0] + '">' + p[1] + '</button>'; }).join("") + '</div></div>' +
+        (cmp.preset === "custom" ? '<div class="form-row" style="margin-bottom:10px;"><div class="field"><label>Du</label><input type="date" id="cmpStart" value="' + cmp.start + '" /></div><div class="field"><label>Au</label><input type="date" id="cmpEnd" value="' + cmp.end + '" /></div><div class="field" style="align-self:flex-end;"><button type="button" class="btn btn-secondary" id="cmpApply">Appliquer</button></div></div>' : '');
+    }
+
+    // ----- Livreur vs livreur
+    function duelHtml(S, A, B) {
+      var tot = cmpDuelTotals(A, B), n = tot.a + tot.b + tot.n, rows = "";
+      CMP_METRICS.forEach(function (m) {
+        if (m.grp) rows += '<div class="cmp-grp">' + m.grp + '</div>';
+        var va = A[m.k], vb = B[m.k], d = cmpDuel(m, va, vb);
+        var mx = Math.max(va || 0, vb || 0) || 1, wa = (va || 0) / mx * 100, wb = (vb || 0) / mx * 100;
+        var op = function (who) { return d === 0 ? 0.45 : (d === who ? 1 : 0.35); };
+        rows += '<div class="cmp-row">' +
+          '<div class="cmp-v a cmp-va' + (d > 0 ? ' win' : '') + '" style="--cmp-col:' + CMP_COL_A + ';">' + (va == null ? '—' : m.f(va)) + (d > 0 ? ' <small>▲</small>' : '') + '</div>' +
+          '<div class="cmp-bar l cmp-ba"><div class="cmp-fill" style="width:' + wa + '%;--cmp-col:' + CMP_COL_A + ';opacity:' + op(1) + ';"></div></div>' +
+          '<div class="cmp-lab"><b>' + m.label + '</b><small>Équipe : ' + (S.avg[m.k] == null ? '—' : m.f(S.avg[m.k])) + '</small></div>' +
+          '<div class="cmp-bar cmp-bb"><div class="cmp-fill" style="width:' + wb + '%;--cmp-col:' + CMP_COL_B + ';opacity:' + op(-1) + ';"></div></div>' +
+          '<div class="cmp-v b cmp-vb' + (d < 0 ? ' win' : '') + '" style="--cmp-col:' + CMP_COL_B + ';">' + (vb == null ? '—' : m.f(vb)) + (d < 0 ? ' <small>▲</small>' : '') + '</div></div>';
+      });
+      var verdict = tot.a === tot.b ? '<strong>' + h(A.nom) + '</strong> et <strong>' + h(B.nom) + '</strong> sont à égalité : ' + tot.a + ' critère' + (tot.a > 1 ? 's' : '') + ' chacun'
+        : (function () { var w = tot.a > tot.b ? A : B, l = tot.a > tot.b ? B : A, c = tot.a > tot.b ? CMP_COL_A : CMP_COL_B, c2 = tot.a > tot.b ? CMP_COL_B : CMP_COL_A, nw = Math.max(tot.a, tot.b), nl = Math.min(tot.a, tot.b);
+            return '<strong style="color:' + c + ';">' + h(w.nom) + '</strong> devance <strong style="color:' + c2 + ';">' + h(l.nom) + '</strong> sur <strong>' + nw + ' critère' + (nw > 1 ? 's' : '') + '</strong> sur ' + n + (nl ? ' · ' + h(l.nom) + ' est meilleur sur ' + nl : ''); })();
+      return '<div class="cmp-verdict"><div class="cmp-verdict-txt">' + verdict + (tot.n ? ' · ' + tot.n + ' à égalité / neutre' : '') + '.</div>' +
+        '<div class="cmp-split"><span style="flex:' + tot.a + ';background:' + CMP_COL_A + ';"></span><span style="flex:' + tot.n + ';background:var(--color-border-strong);"></span><span style="flex:' + tot.b + ';background:' + CMP_COL_B + ';"></span></div></div>' + rows +
+        '<p class="hint" style="margin:10px 0 0;">Barre pleine = meilleur résultat du duo · ▲ = avantage · pour le taux de retard, le retard moyen et les km par livraison, plus bas = mieux · « Équipe » = moyenne des livreurs actifs sur la période.</p>';
+    }
+
+    // ----- Livreur vs équipe
+    function radarSvg(S, s) {
+      var AX = [
+        { label: "Volume", k: "liv", best: "high" }, { label: "Bacs / jour", k: "bacsJ", best: "high" }, { label: "Ponctualité", k: "ponct", best: "high" },
+        { label: "Faible taux de retard", k: "taux", best: "low" }, { label: "Régularité", k: "jours", best: "high" }, { label: "Efficacité km", k: "kmLiv", best: "low" }
+      ];
+      function norm(ax, v) {
+        var vals = S.list.map(function (x) { return x[ax.k]; }).filter(function (x) { return x != null; });
+        var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals), r = mx === mn ? 0.5 : (v - mn) / (mx - mn);
+        return 20 + 80 * (ax.best === "low" ? 1 - r : r);
+      }
+      var cx = 190, cy = 175, R = 125, n = AX.length;
+      function pt(i, val) { var a = -Math.PI / 2 + i * 2 * Math.PI / n; return [cx + R * val / 100 * Math.cos(a), cy + R * val / 100 * Math.sin(a)]; }
+      var svg = '<svg viewBox="-40 0 460 350" width="100%" style="max-width:440px;" role="img" aria-label="Radar : livreur comparé à la moyenne de l\'équipe">', i;
+      [25, 50, 75, 100].forEach(function (l) { svg += '<polygon points="' + AX.map(function (_, j) { return pt(j, l).join(","); }).join(" ") + '" fill="none" style="stroke:var(--color-border);" stroke-width="1"/>'; });
+      AX.forEach(function (ax, j) {
+        var e = pt(j, 100), l = pt(j, 118);
+        svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + e[0] + '" y2="' + e[1] + '" style="stroke:var(--color-border);"/>' +
+          '<text x="' + l[0] + '" y="' + l[1] + '" font-size="11.5" font-weight="600" style="fill:var(--color-text-muted);" text-anchor="' + (Math.abs(l[0] - cx) < 8 ? "middle" : (l[0] > cx ? "start" : "end")) + '" dominant-baseline="middle">' + ax.label + '</text>';
+      });
+      var team = AX.map(function (ax, j) { return pt(j, norm(ax, S.avg[ax.k] == null ? 0 : S.avg[ax.k])).join(","); }).join(" ");
+      var me = AX.map(function (ax, j) { return pt(j, norm(ax, s[ax.k] == null ? S.avg[ax.k] : s[ax.k])).join(","); }).join(" ");
+      svg += '<polygon points="' + team + '" fill="rgba(154,161,177,.18)" stroke="#8b93a6" stroke-width="2" stroke-dasharray="5 4"/>' +
+        '<polygon points="' + me + '" style="fill:var(--color-primary);fill-opacity:.2;stroke:var(--color-primary);" stroke-width="2.5"/>';
+      AX.forEach(function (ax, j) { var p = pt(j, norm(ax, s[ax.k] == null ? S.avg[ax.k] : s[ax.k])); svg += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="4" style="fill:var(--color-primary);stroke:var(--color-surface);" stroke-width="1.5"/>'; });
+      return svg + '</svg>';
+    }
+    function teamRows(S, s) {
+      return CMP_METRICS.map(function (m) {
+        var v = s[m.k], a = S.avg[m.k];
+        if (v == null) {
+          return '<div class="cmp-trow"><div class="cmp-t-c" style="font-weight:600;">' + m.label + '</div><div class="cmp-t-v" style="color:var(--color-text-faint);">—</div><div class="cmp-t-e">' + (a == null ? '—' : m.f(a)) + '</div><div class="cmp-t-d"></div>' +
+            '<div class="cmp-t-p text-sm text-faint">' + (m.k === "retMoy" ? "Aucun retard sur la période" : "Non renseigné") + '</div><div class="cmp-t-r"></div></div>';
+        }
+        var vals = S.list.map(function (x) { return x[m.k]; }).filter(function (x) { return x != null; });
+        var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+        var good = function (x) { var p = mx === mn ? 50 : (x - mn) / (mx - mn) * 100; return m.best === "low" ? 100 - p : p; };
+        var sorted = S.list.filter(function (x) { return x[m.k] != null; }).sort(function (x, y) { return m.best === "low" ? x[m.k] - y[m.k] : y[m.k] - x[m.k]; });
+        var rk = sorted.map(function (x) { return x.id; }).indexOf(s.id) + 1, nn = sorted.length;
+        var d = a ? (v - a) / a * 100 : null;
+        var better = (m.best === "none" || d == null || Math.abs(d) < 1) ? null : ((m.best === "high") === (d > 0));
+        var badge = d == null ? '' : '<span class="badge ' + (better === null ? 'badge-muted' : (better ? 'badge-success' : 'badge-danger')) + '">' + (d > 0 ? '+' : '') + cmpFmt(d, 0) + ' %</span>';
+        var rkCls = rk <= 2 ? 'var(--color-success)' : (rk >= nn - 1 && nn > 3 ? 'var(--color-danger)' : 'var(--color-text-muted)');
+        return '<div class="cmp-trow"><div class="cmp-t-c" style="font-weight:600;">' + m.label + '</div><div class="cmp-t-v" style="font-weight:800;color:var(--color-primary);">' + m.f(v) + '</div><div class="cmp-t-e">' + (a == null ? '—' : m.f(a)) + '</div><div class="cmp-t-d">' + badge + '</div>' +
+          '<div class="cmp-t-p"><div class="cmp-pos"><span class="cmp-avg" style="left:' + good(a) + '%;"></span><span class="cmp-dot" style="left:calc(' + good(v) + '% - 7px);"></span></div></div>' +
+          '<div class="cmp-t-r" style="color:' + rkCls + ';">' + rk + 'e</div></div>';
+      }).join("");
+    }
+    function teamHtml(S, s) {
+      var up = 0, dn = 0;
+      CMP_METRICS.forEach(function (m) { if (m.best === "none" || s[m.k] == null || S.avg[m.k] == null) return; var a = cmpRound(s[m.k], m.dec), b = cmpRound(S.avg[m.k], m.dec); if (a === b) return; ((m.best === "high") === (a > b)) ? up++ : dn++; });
+      return '<div class="cmp-team"><div>' +
+          '<div class="cmp-card" style="--cmp-col:' + CMP_COL_A + ';margin-bottom:10px;"><div class="cmp-avatar">' + h(cmpInitials(s.nom)) + '</div><div style="flex:1;min-width:0;"><div class="cmp-name">' + h(s.nom) + '</div><div>' + cmpStars(cmpScore(S, s)) + '</div></div>' +
+            '<div style="text-align:center;flex:none;"><div class="cmp-rank">' + cmpRank(S, s) + '<small>e</small></div><div class="cmp-sub" style="margin:0;">sur ' + S.list.length + '</div></div><div>' + selectHtml("a", S, s) + '</div></div>' +
+          '<div style="text-align:center;">' + radarSvg(S, s) + '</div>' +
+          '<div class="cmp-legend"><span><i class="cmp-lg-a"></i> ' + h(s.nom) + '</span><span><i class="cmp-lg-t"></i> Moyenne de l\'équipe</span></div></div>' +
+        '<div><div class="cmp-verdict" style="margin-top:0;"><div class="cmp-verdict-txt" style="margin:0;"><strong>' + h(s.nom) + '</strong> fait mieux que la moyenne sur <strong style="color:var(--color-success);">' + up + ' critère' + (up > 1 ? 's' : '') + '</strong> et moins bien sur <strong style="color:var(--color-danger);">' + dn + '</strong>.</div></div>' +
+          '<div class="cmp-trow cmp-thead"><div class="cmp-t-c">Critère</div><div class="cmp-t-v">Livreur</div><div class="cmp-t-e">Équipe</div><div class="cmp-t-d">Écart</div><div class="cmp-t-p">Position dans l\'équipe</div><div class="cmp-t-r">Rang</div></div>' +
+          teamRows(S, s) +
+          '<p class="hint" style="margin:10px 0 0;">Barre : de la moins bonne (rouge) à la meilleure (vert) valeur de l\'équipe · trait gris = moyenne · point bleu = ce livreur. Pour le taux de retard, le retard moyen et les km par livraison, plus bas = mieux.</p></div></div>';
+    }
+
+    function current() {
+      var S = cmpStats(cmp.start, cmp.end);
+      if (!cmp.a || !DB.get("livreurs", cmp.a)) cmp.a = S.list.length ? S.list[0].id : (DB.list("livreurs")[0] || {}).id;
+      var A = cmpFind(S, cmp.a), B = null;
+      if (cmp.mode === "liv") {
+        if (!cmp.b || cmp.b === cmp.a || !DB.get("livreurs", cmp.b)) {
+          var other = S.list.filter(function (x) { return x.id !== cmp.a; })[0];
+          cmp.b = other ? other.id : null;
+        }
+        B = cmp.b ? cmpFind(S, cmp.b) : null;
+      }
+      return { S: S, A: A, B: B };
+    }
+
+    function renderCmp() {
+      var c = current(), S = c.S, html = topHtml();
+      if (!S.list.length) {
+        html += '<div class="sm-frame"><div class="sm-empty">Aucune livraison enregistrée sur cette période.<br />Choisissez une autre période.</div></div>';
+      } else if (cmp.mode === "liv") {
+        if (!c.B && S.list.length < 2 && c.A) html += '<div class="sm-frame"><div class="sm-empty">Un seul livreur a des livraisons sur cette période : rien à comparer.<br />Choisissez une autre période ou passez en « Livreur vs équipe ».</div></div>';
+        else {
+          html += '<div class="cmp-heads">' + cardHtml("a", S, c.A, cmp.a, CMP_COL_A, false) + '<div class="cmp-vs">VS</div>' + cardHtml("b", S, c.B, cmp.b, CMP_COL_B, true) + '</div>';
+          html += (c.A && c.B) ? duelHtml(S, c.A, c.B) : '<p class="text-sm text-faint" style="margin-top:14px;">Choisissez deux livreurs ayant des livraisons sur la période pour les comparer.</p>';
+        }
+      } else {
+        html += c.A ? teamHtml(S, c.A) : '<div class="cmp-heads">' + cardHtml("a", S, null, cmp.a, CMP_COL_A, false) + '</div><p class="text-sm text-faint" style="margin-top:14px;">Ce livreur n\'a aucune livraison sur la période : choisissez-en un autre ou changez de période.</p>';
+      }
+      q("#cmpBody").innerHTML = html;
+      var pdf = q("#cmpPdf"); if (pdf) pdf.disabled = !(S.list.length && ((cmp.mode === "team" && c.A) || (cmp.mode === "liv" && c.A && c.B)));
+      wire();
+    }
+    function wire() {
+      var host = q("#cmpBody");
+      host.querySelectorAll("[data-cmpmode]").forEach(function (b) { b.addEventListener("click", function () { cmp.mode = b.getAttribute("data-cmpmode"); renderCmp(); }); });
+      host.querySelectorAll("[data-cmpper]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var k = b.getAttribute("data-cmpper");
+          if (k !== "custom") { var r = cmpRange(k); cmp.start = r.start; cmp.end = r.end; }
+          cmp.preset = k; renderCmp();
+        });
+      });
+      var ap = host.querySelector("#cmpApply");
+      if (ap) ap.addEventListener("click", function () {
+        var s = host.querySelector("#cmpStart").value, e = host.querySelector("#cmpEnd").value;
+        if (!s || !e || s > e) { LM.toast("Plage de dates invalide.", "danger"); return; }
+        cmp.start = s; cmp.end = e; renderCmp();
+      });
+      host.querySelectorAll("[data-cmpsel]").forEach(function (sel) {
+        sel.addEventListener("change", function () {
+          if (!sel.value) return;
+          if (sel.getAttribute("data-cmpsel") === "a") { cmp.a = sel.value; if (cmp.b === cmp.a) cmp.b = null; } else { cmp.b = sel.value; if (cmp.a === cmp.b) cmp.a = null; }
+          renderCmp();
+        });
+      });
+    }
+
+    // ----- Export PDF de la comparaison affichée
+    function exportCmpPdf() {
+      var c = current(), S = c.S, COL = LM.PR_COL;
+      var periode = "Période : " + DB.fmtDate(cmp.start) + " → " + DB.fmtDate(cmp.end);
+      var body = "", title, subtitle;
+      if (cmp.mode === "liv" && c.A && c.B) {
+        var tot = cmpDuelTotals(c.A, c.B);
+        title = "Comparaison : " + c.A.nom + " vs " + c.B.nom;
+        subtitle = LM.escapeHtml(periode + "\nLivreur vs livreur — équipe : " + S.list.length + " livreur(s) actif(s)");
+        body += '<div class="pr-kpis">' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">' + h(c.A.nom) + '</div><div class="pr-kpi-value">' + tot.a + '</div><div class="pr-kpi-sub">critère(s) gagné(s) · rang ' + cmpOrd(cmpRank(S, c.A)) + ' / ' + S.list.length + ' · note ' + cmpFmt(cmpScore(S, c.A), 1) + ' / 5</div></div>' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">Égalité / neutre</div><div class="pr-kpi-value">' + tot.n + '</div></div>' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">' + h(c.B.nom) + '</div><div class="pr-kpi-value">' + tot.b + '</div><div class="pr-kpi-sub">critère(s) gagné(s) · rang ' + cmpOrd(cmpRank(S, c.B)) + ' / ' + S.list.length + ' · note ' + cmpFmt(cmpScore(S, c.B), 1) + ' / 5</div></div></div>';
+        body += '<table class="pr-table"><thead><tr><th>Critère</th><th class="num">' + h(c.A.nom) + '</th><th class="num">' + h(c.B.nom) + '</th><th class="num">Équipe (moy.)</th><th>Avantage</th></tr></thead><tbody>' +
+          CMP_METRICS.map(function (m) {
+            var d = cmpDuel(m, c.A[m.k], c.B[m.k]);
+            return '<tr><td>' + m.label + '</td><td class="num">' + (c.A[m.k] == null ? "—" : m.f(c.A[m.k])) + '</td><td class="num">' + (c.B[m.k] == null ? "—" : m.f(c.B[m.k])) + '</td><td class="num">' + (S.avg[m.k] == null ? "—" : m.f(S.avg[m.k])) + '</td><td>' +
+              (d > 0 ? '<span class="pr-badge pr-badge-success">' + h(c.A.nom) + '</span>' : d < 0 ? '<span class="pr-badge pr-badge-success">' + h(c.B.nom) + '</span>' : '<span class="pr-desc">' + (m.best === "none" ? "Neutre" : "Égalité") + '</span>') + '</td></tr>';
+          }).join("") + '</tbody></table>' +
+          '<p class="pr-desc">Pour le taux de retard, le retard moyen et les km par livraison, une valeur plus basse est meilleure. Note globale sur 5 : 35 % de base + 65 % selon la position sur chaque critère.</p>';
+      } else if (cmp.mode === "team" && c.A) {
+        var s = c.A, up = 0, dn = 0;
+        title = "Comparaison à l'équipe : " + s.nom;
+        subtitle = LM.escapeHtml(periode + "\nLivreur vs équipe — " + S.list.length + " livreur(s) actif(s)");
+        CMP_METRICS.forEach(function (m) { if (m.best === "none" || s[m.k] == null || S.avg[m.k] == null) return; var a = cmpRound(s[m.k], m.dec), b = cmpRound(S.avg[m.k], m.dec); if (a === b) return; ((m.best === "high") === (a > b)) ? up++ : dn++; });
+        body += '<div class="pr-kpis">' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">Rang équipe (bacs livrés)</div><div class="pr-kpi-value">' + cmpOrd(cmpRank(S, s)) + ' / ' + S.list.length + '</div></div>' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">Note globale</div><div class="pr-kpi-value">' + cmpFmt(cmpScore(S, s), 1) + ' / 5</div></div>' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">Mieux que la moyenne</div><div class="pr-kpi-value">' + up + '</div><div class="pr-kpi-sub">critère(s)</div></div>' +
+          '<div class="pr-kpi"><div class="pr-kpi-label">Moins bien</div><div class="pr-kpi-value">' + dn + '</div><div class="pr-kpi-sub">critère(s)</div></div></div>';
+        body += '<table class="pr-table"><thead><tr><th>Critère</th><th class="num">' + h(s.nom) + '</th><th class="num">Équipe (moy.)</th><th class="num">Écart</th><th class="num">Rang</th></tr></thead><tbody>' +
+          CMP_METRICS.map(function (m) {
+            var v = s[m.k], a = S.avg[m.k];
+            if (v == null) return '<tr><td>' + m.label + '</td><td class="num">—</td><td class="num">' + (a == null ? "—" : m.f(a)) + '</td><td class="num">—</td><td class="num">—</td></tr>';
+            var sorted = S.list.filter(function (x) { return x[m.k] != null; }).sort(function (x, y) { return m.best === "low" ? x[m.k] - y[m.k] : y[m.k] - x[m.k]; });
+            var rk = sorted.map(function (x) { return x.id; }).indexOf(s.id) + 1, d = a ? (v - a) / a * 100 : null;
+            return '<tr><td>' + m.label + '</td><td class="num"><strong>' + m.f(v) + '</strong></td><td class="num">' + (a == null ? "—" : m.f(a)) + '</td><td class="num">' + (d == null ? "—" : (d > 0 ? "+" : "") + cmpFmt(d, 0) + " %") + '</td><td class="num">' + rk + ' / ' + sorted.length + '</td></tr>';
+          }).join("") + '</tbody></table>' +
+          '<p class="pr-desc">Pour le taux de retard, le retard moyen et les km par livraison, une valeur plus basse est meilleure (rang 1 = meilleur de l\'équipe).</p>';
+      } else { LM.toast("Rien à exporter pour cette sélection.", "info"); return; }
+      LM.printReport(title, body, { subtitle: subtitle });
+    }
+
+    LM.openModal({
+      title: "Comparer des livreurs",
+      wide: true,
+      bodyHtml: '<div id="cmpBody"></div>',
+      footerHtml: '<button type="button" class="btn btn-pdf" id="cmpPdf">' + LM.icon("file") + ' Exporter la comparaison en PDF</button><button type="button" class="btn btn-secondary" id="cmpClose">Fermer</button>',
+      onMount: function (modal) {
+        modalEl = modal;
+        modal.classList.add("modal-cmp");
+        q("#cmpClose").addEventListener("click", LM.closeModal);
+        q("#cmpPdf").addEventListener("click", exportCmpPdf);
+        renderCmp();
+      }
+    });
+  }
+
   function render(content) {
     var livreurs = DB.list("livreurs").slice().sort(function (a, b) { return DB.livreurNomComplet(a).localeCompare(DB.livreurNomComplet(b), "fr"); });
     if (!selectedLivreurId || !livreurs.some(function (l) { return l.id === selectedLivreurId; })) {
@@ -10992,7 +11462,7 @@
     content.innerHTML =
       '<div class="card">' +
         '<div class="card-header"><div><h2>Sélection</h2><p>Choisissez un livreur et une période pour afficher sa fiche de performance.</p></div>' +
-          (livreurs.length ? '<button class="btn btn-pdf" id="btnExportPerfPdf">' + LM.icon("file") + ' Exporter en PDF</button>' : '') +
+          (livreurs.length ? '<div class="flex gap-8" style="flex-wrap:wrap;justify-content:flex-end;"><button class="btn btn-primary" id="btnComparePerf">' + LM.icon("trend") + ' Comparer</button><button class="btn btn-pdf" id="btnExportPerfPdf">' + LM.icon("file") + ' Exporter en PDF</button></div>' : '') +
         '</div>' +
         (livreurs.length ?
           '<div class="form-row" style="margin-bottom:6px;">' +
@@ -11014,6 +11484,7 @@
     if (!livreurs.length) return;
 
     document.getElementById("btnExportPerfPdf").addEventListener("click", function () { openExportPerfPdfModal(livreurs); });
+    document.getElementById("btnComparePerf").addEventListener("click", function () { openComparePopup(selectedLivreurId); });
 
     document.getElementById("selLivreur").addEventListener("change", function (e) {
       selectedLivreurId = e.target.value;
@@ -14669,10 +15140,10 @@
         '<div class="card"><h3>Retards par entrepôt</h3><p class="text-sm">Comparaison entre sites.</p><div id="chartBarEnt" style="margin-top:10px;"></div></div>' +
       '</div>' +
       '<div class="grid grid-2">' +
-        '<div class="card"><h3>Top clients touchés</h3><p class="text-sm">Nombre de signalements par client sur la période.</p><div id="chartTopClients" style="margin-top:10px;"></div></div>' +
+        '<div class="card">' + LM.cfgHead("Top clients touchés", "Nombre de signalements par client sur la période.", "topClients") + '<div id="chartTopClients" style="margin-top:10px;"></div></div>' +
         '<div class="card"><h3>Entrées avec vs sans retard</h3><p class="text-sm">Part des entrées du journal concernées par un retard.</p><div id="chartDonut" style="margin-top:10px;"></div></div>' +
       '</div>' +
-      '<div class="card"><h3>Retards par justificatif</h3><p class="text-sm">Nombre de fois où chaque justificatif a été sélectionné, sur la période (liste personnalisable depuis Annexes).</p><div id="chartMotifs" style="margin-top:10px;"></div></div>' +
+      '<div class="card">' + LM.cfgHead("Retards par justificatif", "Nombre de fois où chaque justificatif a été sélectionné, sur la période (liste personnalisable depuis Annexes).", "topMotifs") + '<div id="chartMotifs" style="margin-top:10px;"></div></div>' +
       '<div class="card" id="retBadgeCard"></div>' +
       '<div class="card" id="retDistCard"></div>' +
       '<div class="card" id="recidiveCard"></div>' +
@@ -14692,15 +15163,19 @@
     renderPresetRow();
     renderKpis();
     renderCharts();
-    renderBadgeCard();
-    renderDistRetard();
-    renderRecidivistes();
-    renderClientsConcernes();
+    refreshDetail();
     renderJournalFilterCard();
     renderJournal();
 
     document.getElementById("btnExportRetardsPdf").addEventListener("click", openExportRetardsPdfModal);
   }
+
+  // Redessine les cartes d'analyse (hors graphiques du haut) et branche les boutons clé de la page.
+  function refreshDetail() {
+    renderBadgeCard(); renderDistRetard(); renderRecidivistes(); renderClientsConcernes();
+    LM.bindCfg(document, refreshAll);
+  }
+  function refreshAll() { renderCharts(); refreshDetail(); }
 
   // ------------------------------------------------------------------
   // Cadre de filtres du journal : case "uniquement les entrées signalées" + tri/filtre par
@@ -14891,7 +15366,7 @@
         renderPresetRow();
         renderKpis();
         renderCharts();
-        renderBadgeCard(); renderDistRetard(); renderRecidivistes(); renderClientsConcernes();
+        refreshDetail();
         journalPage = 1;
         renderJournal();
       });
@@ -14905,7 +15380,7 @@
         period.preset = "custom"; period.start = s; period.end = e;
         renderKpis();
         renderCharts();
-        renderBadgeCard(); renderDistRetard(); renderRecidivistes(); renderClientsConcernes();
+        refreshDetail();
         journalPage = 1;
         renderJournal();
       });
@@ -15001,7 +15476,7 @@
         byClient[id].n++;
       });
     });
-    var clientList = Object.keys(byClient).map(function (k) { return byClient[k]; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 8);
+    var clientList = Object.keys(byClient).map(function (k) { return byClient[k]; }).sort(function (a, b) { return b.n - a.n; }).slice(0, DB.getReglage("topClients"));
     LMCharts.barChart(document.getElementById("chartTopClients"), {
       labels: clientList.map(function (c) { return c.label; }),
       series: [{ name: "Signalements", data: clientList.map(function (c) { return c.n; }) }],
@@ -15029,7 +15504,7 @@
         });
       });
     });
-    var motifList = Object.keys(byMotif).map(function (k) { return byMotif[k]; }).sort(function (a, b) { return b.n - a.n; });
+    var motifList = Object.keys(byMotif).map(function (k) { return byMotif[k]; }).sort(function (a, b) { return b.n - a.n; }).slice(0, DB.getReglage("topMotifs"));
     LMCharts.barChart(document.getElementById("chartMotifs"), {
       labels: motifList.map(function (m) { return m.label; }),
       series: [{ name: "Sélections", data: motifList.map(function (m) { return m.n; }) }],
@@ -15038,11 +15513,11 @@
   }
 
   // ------------------------------------------------------------------
-  // Livreurs récidivistes : au moins RECIDIVE_SEUIL retards signalés sur la période. Croisé avec
+  // Livreurs récidivistes : au moins recidiveSeuil() retards signalés sur la période. Croisé avec
   // le planning : on compte les retards survenus un jour où le livreur dépassait le nombre de
   // jours consécutifs autorisé ou n'avait pas le repos minimum (réglages du Planning).
   // ------------------------------------------------------------------
-  var RECIDIVE_SEUIL = 3;
+  function recidiveSeuil() { return DB.getReglage("recidiveSeuil"); }
 
   // ------------------------------------------------------------------
   // Retards et distances. Partagée par la page et l'export PDF.
@@ -15185,8 +15660,8 @@
       html += '<div class="grid grid-4" style="margin-bottom:14px;">' + distRetardKpis(D, kp) + '</div>' +
         '<ul class="text-sm" style="margin:0 0 14px;padding-left:18px;line-height:1.7;">' + D.constats.map(function (c) { return '<li>' + LM.escapeHtml(c) + '</li>'; }).join("") + '</ul>' +
         '<div class="grid grid-2">' +
-          '<div class="card"><h3>Taux de retard par tranche de km</h3><p class="text-sm">Retards ÷ livraisons des entrées du journal, regroupées selon leurs km.</p><div id="chartRdBins" style="margin-top:10px;"></div></div>' +
-          '<div class="card"><h3>Retard moyen par tranche de km</h3><p class="text-sm">Temps de retard moyen (minutes) des clients saisis.</p><div id="chartRdTemps" style="margin-top:10px;"></div></div>' +
+          '<div class="card">' + LM.cfgHead("Taux de retard par tranche de km", "Retards ÷ livraisons des entrées du journal, regroupées selon leurs km.", "kmJournal") + '<div id="chartRdBins" style="margin-top:10px;"></div></div>' +
+          '<div class="card">' + LM.cfgHead("Retard moyen par tranche de km", "Temps de retard moyen (minutes) des clients saisis.", "kmJournal") + '<div id="chartRdTemps" style="margin-top:10px;"></div></div>' +
         '</div>' +
         '<div class="grid grid-2">' +
           '<div class="card"><h3>Entrepôts : km et retards</h3><p class="text-sm">Triés par km par livraison.</p><div class="table-wrap"><table><thead><tr><th>Entrepôt</th><th class="num">Km / entrée</th><th class="num">Km / livraison</th><th class="num">Taux de retard</th></tr></thead><tbody>' +
@@ -15205,8 +15680,7 @@
         (D.cl.max ? ' · plus éloigné : ' + LM.escapeHtml(D.cl.max.nom) + ' (' + f1(D.cl.max.km) + ' km, ' + DB.fmtDate(D.cl.max.date) + ')' : '') + '.</p>' +
         '<p class="text-sm" style="margin:0 0 10px;">' + LM.escapeHtml(D.cl.r == null ? "Pas assez de retards chiffrés (au moins 8) pour mesurer le lien entre la distance du client et le temps de retard." : (Math.abs(D.cl.r) < 0.2 ? "Aucun lien net entre la distance du client et le temps de retard" : (D.cl.r > 0 ? "Plus le client est loin, plus le retard est long" : "Plus le client est loin, plus le retard est court")) + " (corrélation " + (Math.round(D.cl.r * 100) / 100).toLocaleString("fr-FR") + " sur " + D.cl.nT + " retards).") + '</p>' +
         '<div class="grid grid-2">' +
-          '<div class="card"><div class="card-header" style="margin-bottom:0;align-items:flex-start;"><div><h3>Temps de retard moyen par distance client</h3><p class="text-sm">Minutes, selon la distance de la fiche client.</p></div>' +
-            '<button type="button" class="btn btn-ghost btn-sm btn-icon" id="btnCfgDistClientR" title="Paramétrer les tranches de distance" aria-label="Paramétrer les tranches de distance">' + LM.icon("wrench") + '</button></div><div id="chartRdCl" style="margin-top:10px;"></div></div>' +
+          '<div class="card">' + LM.cfgHead("Temps de retard moyen par distance client", "Minutes, selon la distance de la fiche client.", "distanceClient") + '<div id="chartRdCl" style="margin-top:10px;"></div></div>' +
           '<div class="card"><h3>Clients en retard les plus éloignés</h3><p class="text-sm">Distance, nombre de retards et retard moyen.</p><div class="table-wrap"><table><thead><tr><th>Client</th><th class="num">Distance</th><th class="num">Retards</th><th class="num">Retard moyen</th></tr></thead><tbody>' +
             D.cl.top.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.nom) + (g.ville ? ' <span class="text-faint">· ' + LM.escapeHtml(g.ville) + '</span>' : '') + '</td><td class="num">' + f1(g.km) + ' km</td><td class="num">' + g.n + '</td><td class="num">' + (g.tempsAvg != null ? g.tempsAvg + ' min' : '—') + '</td></tr>'; }).join("") + '</tbody></table></div></div>' +
         '</div>';
@@ -15216,8 +15690,6 @@
       LMCharts.barChart(document.getElementById("chartRdBins"), { labels: D.bins.map(function (b) { return b.label; }), series: [{ name: "Taux de retard", data: D.bins.map(function (b) { return Math.round(b.taux * 10) / 10; }) }], yFormat: function (v) { return (Math.round(v * 100) / 100).toLocaleString("fr-FR") + " %"; }, height: 240 });
       LMCharts.barChart(document.getElementById("chartRdTemps"), { labels: D.bins.map(function (b) { return b.label; }), series: [{ name: "Retard moyen (min)", data: D.bins.map(function (b) { return b.tempsAvg || 0; }) }], height: 240 });
     }
-    var cfgR = document.getElementById("btnCfgDistClientR");
-    if (cfgR) cfgR.addEventListener("click", function () { LM.openTranchesModal("distanceClient", function () { renderDistRetard(); }); });
     if (D.cl.nKnown) LMCharts.barChart(document.getElementById("chartRdCl"), { labels: D.cl.bins.map(function (b) { return b.label; }), series: [{ name: "Retard moyen (min)", data: D.cl.bins.map(function (b) { return b.tempsAvg || 0; }) }], height: 240 });
   }
 
@@ -15257,12 +15729,12 @@
       (r.clients || []).forEach(function (c) { (c.justifications || []).forEach(function (k) { g.motifs[k] = (g.motifs[k] || 0) + 1; }); });
     });
     var list = Object.keys(byLiv).map(function (k) { return byLiv[k]; })
-      .filter(function (g) { return g.n >= RECIDIVE_SEUIL; })
+      .filter(function (g) { return g.n >= recidiveSeuil(); })
       .sort(function (a, b) { return b.n - a.n; });
 
     var body;
     if (!list.length) {
-      body = '<p class="text-sm text-faint" style="margin:0;">Aucun livreur n\'a atteint ' + RECIDIVE_SEUIL + ' retards signalés sur la période. ✓</p>';
+      body = '<p class="text-sm text-faint" style="margin:0;">Aucun livreur n\'a atteint ' + recidiveSeuil() + ' retards signalés sur la période. ✓</p>';
     } else {
       body = '<div class="table-wrap"><table><thead><tr><th>Livreur</th><th class="num">Retards</th><th class="num">Taux</th><th>Cause la plus fréquente</th><th>Jours de fatigue</th><th>Dernier retard</th><th></th></tr></thead><tbody>' +
         list.map(function (g) {
@@ -15277,7 +15749,7 @@
             '<td class="actions"><button class="btn btn-ghost btn-sm" data-recplan="' + g.last + '">Voir le planning</button></td></tr>';
         }).join("") + '</tbody></table></div>';
     }
-    host.innerHTML = '<div class="card-header"><div><h3 style="margin:0;">Livreurs récidivistes</h3><p class="text-sm" style="margin:2px 0 0;">Livreurs avec ' + RECIDIVE_SEUIL + ' retards signalés ou plus sur la période, croisés avec leur planning (jours consécutifs, repos).</p></div></div>' + body;
+    host.innerHTML = '<div class="card-header"><div><h3 style="margin:0;">Livreurs récidivistes</h3><p class="text-sm" style="margin:2px 0 0;">Livreurs avec ' + recidiveSeuil() + ' retards signalés ou plus sur la période, croisés avec leur planning (jours consécutifs, repos).</p></div>' + LM.cfgButton("recidive") + '</div>' + body;
     host.querySelectorAll("[data-recplan]").forEach(function (b) {
       b.addEventListener("click", function () { App.pendingPlanningFocus = b.getAttribute("data-recplan"); location.hash = "#/planning"; });
     });
@@ -15718,9 +16190,9 @@
         if (liv.date > g.last) g.last = liv.date;
         (r.clients || []).forEach(function (c) { (c.justifications || []).forEach(function (k) { g.motifs[k] = (g.motifs[k] || 0) + 1; }); });
       });
-      var recList = Object.keys(byLivR).map(function (k) { return byLivR[k]; }).filter(function (g) { return g.n >= RECIDIVE_SEUIL; }).sort(function (a, b) { return b.n - a.n; });
+      var recList = Object.keys(byLivR).map(function (k) { return byLivR[k]; }).filter(function (g) { return g.n >= recidiveSeuil(); }).sort(function (a, b) { return b.n - a.n; });
       body += '<div class="pr-section-title">Livreurs récidivistes</div>' +
-        '<p class="pr-desc" style="margin-bottom:8px;">Livreurs avec ' + RECIDIVE_SEUIL + ' retards signalés ou plus sur la période, croisés avec leur planning (jours consécutifs, repos).</p>' +
+        '<p class="pr-desc" style="margin-bottom:8px;">Livreurs avec ' + recidiveSeuil() + ' retards signalés ou plus sur la période, croisés avec leur planning (jours consécutifs, repos).</p>' +
         (recList.length ?
           '<table class="pr-table"><thead><tr><th>Livreur</th><th class="num">Retards</th><th class="num">Taux</th><th>Cause la plus fréquente</th><th>Jours de fatigue</th><th>Dernier retard</th></tr></thead><tbody>' +
             recList.map(function (g) {
@@ -15728,7 +16200,7 @@
               var taux = totalLiv[g.id] ? g.n / totalLiv[g.id] * 100 : 0;
               return '<tr><td>' + LM.escapeHtml(DB.livreurNom(g.id) || "Livreur supprimé") + '</td><td class="num">' + g.n + '</td><td class="num">' + pct1(taux) + '</td><td>' + (top ? LM.escapeHtml(DB.listeLabel("motifsRetard", top) || "—") : "—") + '</td><td>' + (g.fatigue ? '<span class="pr-badge pr-badge-warning">' + g.fatigue + ' sur ' + g.n + '</span>' : "0") + '</td><td>' + DB.fmtDate(g.last) + '</td></tr>';
             }).join("") + '</tbody></table>' :
-          '<p class="pr-empty">Aucun livreur n\'a atteint ' + RECIDIVE_SEUIL + ' retards signalés sur la période.</p>');
+          '<p class="pr-empty">Aucun livreur n\'a atteint ' + recidiveSeuil() + ' retards signalés sur la période.</p>');
     }
 
     if (f.sections.detail) {
