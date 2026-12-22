@@ -128,6 +128,13 @@
         { key: "meteo", label: "Météo" },
         { key: "autre", label: "Autre" }
       ],
+      // Temporalité de badgeage : indique, pour chaque client en retard (page Retards), si le
+      // livreur a badgé avant, pendant ou après le créneau de commande.
+      temporalitesBadge: [
+        { key: "avant", label: "Avant le créneau" },
+        { key: "pendant", label: "Pendant le créneau" },
+        { key: "apres", label: "Après le créneau" }
+      ],
       // Types d'absence proposés dans Planning (case du planning et "Nouvelle demande"). Chaque
       // type porte une couleur (hex) personnalisable depuis Annexes, reprise sur la grille du
       // planning et sur le récapitulatif "Effectif du jour". Les types "Travail" et "Repos" ne
@@ -307,6 +314,12 @@
     //    on la complète avec ses valeurs par défaut si un listesRef existant ne l'a pas encore.
     if (data.listesRef && !Array.isArray(data.listesRef.motifsRetard)) {
       data.listesRef.motifsRetard = JSON.parse(JSON.stringify(DEFAULT_DATA.listesRef.motifsRetard));
+      changed = true;
+    }
+
+    // 8 bis) Liste « Temporalité pour badger » (ajout récent) : complétée avec ses valeurs par défaut.
+    if (data.listesRef && !Array.isArray(data.listesRef.temporalitesBadge)) {
+      data.listesRef.temporalitesBadge = JSON.parse(JSON.stringify(DEFAULT_DATA.listesRef.temporalitesBadge));
       changed = true;
     }
 
@@ -6998,7 +7011,10 @@
         '<div class="card"><h3>Top livreurs</h3><p class="text-sm">Classement par nombre de livraisons.</p><div id="chartBarLiv" style="margin-top:10px;"></div></div>' +
       '</div>' +
       '<div id="punctCharts"></div>' +
+      '<div id="bacsSection"></div>' +
+      '<div id="distSection"></div>' +
       '<div class="card" id="rankingsCard"></div>' +
+      '<div class="card" id="worstDaysCard"></div>' +
       '<div class="card" id="controlCard"></div>' +
       '<div class="card" id="journalCard">' +
         '<div class="card-header"><div><h2>Journal des livraisons</h2><p>Importez un fichier Excel, saisissez des entrées manuelles ou consultez l\'historique.</p></div>' +
@@ -7013,7 +7029,6 @@
     renderPresetRow();
     renderKpis();
     renderCharts();
-    renderRankings();
     renderControlCard();
     renderJournalTab();
 
@@ -7058,6 +7073,7 @@
         renderPresetRow();
         renderKpis();
         renderCharts();
+        renderControlCard();
         if (journalTab === "historique") { journalPage = 1; renderJournalTab(); }
       });
     });
@@ -7070,6 +7086,7 @@
         period.preset = "custom"; period.start = s; period.end = e;
         renderKpis();
         renderCharts();
+        renderControlCard();
         if (journalTab === "historique") { journalPage = 1; renderJournalTab(); }
       });
     }
@@ -7195,7 +7212,7 @@
     rows.forEach(function (r) {
       var ret = DB.retardPourLivraison(r.id);
       if (!ret || ret.aucunRetard) return;
-      (ret.clients || []).forEach(function (c) { details.push({ row: r, clientId: c.clientId, temps: (c.tempsRetard != null && isFinite(Number(c.tempsRetard))) ? Number(c.tempsRetard) : null, justifs: Array.isArray(c.justifications) ? c.justifications : [] }); });
+      (ret.clients || []).forEach(function (c) { details.push({ row: r, clientId: c.clientId, temps: (c.tempsRetard != null && isFinite(Number(c.tempsRetard))) ? Number(c.tempsRetard) : null, justifs: Array.isArray(c.justifications) ? c.justifications : [], badge: c.temporaliteBadge || "" }); });
     });
     var A = { details: details };
     var withT = details.filter(function (x) { return x.temps != null; });
@@ -7237,8 +7254,30 @@
     var motifs = {};
     details.forEach(function (x) { x.justifs.forEach(function (k) { motifs[k] = (motifs[k] || 0) + 1; }); });
     A.motifs = Object.keys(motifs).map(function (k) { return { label: DB.listeLabel("motifsRetard", k) || "Justificatif supprimé", n: motifs[k] }; }).sort(function (a, b) { return b.n - a.n; });
+    A.badge = badgeStats(details);
+    A.badgeKnown = details.filter(function (x) { return !!x.badge; }).length;
     return A;
   }
+
+  // Temporalité pour badger (liste de référence "temporalitesBadge") : nombre de clients en retard
+  // et retard moyen pour chaque valeur (dans l'ordre de la liste), puis « Non renseignée ».
+  function badgeStats(details) {
+    var order = DB.listeItems("temporalitesBadge").map(function (it) { return it.key; });
+    var seen = {};
+    details.forEach(function (x) { if (x.badge && order.indexOf(x.badge) === -1 && !seen[x.badge]) { seen[x.badge] = true; order.push(x.badge); } });
+    var out = order.map(function (k) {
+      var g = details.filter(function (x) { return x.badge === k; });
+      return badgeGroup(k, DB.listeLabel("temporalitesBadge", k) || "Valeur supprimée", g);
+    });
+    var none = details.filter(function (x) { return !x.badge; });
+    if (none.length) out.push(badgeGroup("", "Non renseignée", none));
+    return out;
+  }
+  function badgeGroup(key, label, g) {
+    var withT = g.filter(function (x) { return x.temps != null; });
+    return { key: key, label: label, n: g.length, avg: withT.length ? Math.round(withT.reduce(function (a, x) { return a + x.temps; }, 0) / withT.length) : null, max: withT.length ? Math.max.apply(null, withT.map(function (x) { return x.temps; })) : null };
+  }
+  LM.badgeStats = badgeStats;
 
   LM.retardAnalysis = retardAnalysis;
 
@@ -7301,6 +7340,10 @@
         '<div class="grid grid-2">' +
           '<div class="card"><h3>Retards par jour de la semaine</h3><p class="text-sm">Part de livraisons en retard (retards signalés ÷ livraisons).</p><div id="chartRetWd" style="margin-top:10px;"></div></div>' +
           '<div class="card"><h3>Motifs de retard les plus fréquents</h3><p class="text-sm">Justificatifs saisis pour les clients en retard.</p><div id="retMotifs" style="margin-top:10px;"></div></div>' +
+        '</div>' +
+        '<div class="grid grid-2">' +
+          '<div class="card"><h3>Temporalité pour badger</h3><p class="text-sm">Le livreur a-t-il badgé avant, pendant ou après le créneau ? (clients en retard)</p><div id="chartRetBadge" style="margin-top:10px;"></div></div>' +
+          '<div class="card"><h3>Badgeage et temps de retard</h3><p class="text-sm">Répartition et retard moyen selon la temporalité de badgeage.</p><div id="retBadgeList" style="margin-top:10px;"></div></div>' +
         '</div>';
     }
     host.innerHTML = html;
@@ -7347,7 +7390,309 @@
       document.getElementById("retMotifs").innerHTML = mList.length ? mList.map(function (m, i) {
         return '<div class="rk-row"><span class="rk-rank">' + (i + 1) + '</span><span class="rk-label">' + LM.escapeHtml(m.label) + '</span><span class="rk-bar"><span class="rk-bar-fill" style="width:' + Math.max(2, Math.round(m.n / mMax * 100)) + '%"></span></span><strong class="rk-val">' + m.n + '</strong></div>';
       }).join("") : '<p class="text-sm text-faint" style="margin:0;">Aucun justificatif renseigné sur cette période.</p>';
+      var bHost = document.getElementById("retBadgeList");
+      if (!A.badgeKnown) {
+        document.getElementById("chartRetBadge").innerHTML = '<p class="text-sm text-faint" style="margin:0;">Aucune temporalité de badgeage renseignée sur cette période. Utilisez le cadre « Temporalité pour badger » dans Retards &gt; Gérer les retards.</p>';
+        bHost.innerHTML = "";
+      } else {
+        LMCharts.barChart(document.getElementById("chartRetBadge"), { labels: A.badge.map(function (b) { return b.label; }), series: [{ name: "Clients en retard", color: C.late, data: A.badge.map(function (b) { return b.n; }) }], height: 240 });
+        bHost.innerHTML = badgeListHtml(A.badge, details.length);
+      }
     }
+  }
+
+  // Liste « Temporalité pour badger » : une ligne par valeur avec barre, effectif, part et retard moyen.
+  function badgeListHtml(list, total) {
+    var mx = Math.max.apply(null, list.map(function (b) { return b.n; }).concat([1]));
+    return list.map(function (b) {
+      return '<div class="rk-row"><span class="rk-label" style="flex:0 0 38%;">' + LM.escapeHtml(b.label) + '</span><span class="rk-bar"><span class="rk-bar-fill" style="width:' + (b.n ? Math.max(2, Math.round(b.n / mx * 100)) : 0) + '%"></span></span><strong class="rk-val" style="min-width:150px;text-align:right;">' + b.n + ' (' + (total ? Math.round(b.n / total * 100) : 0) + ' %)' + (b.avg != null ? ' · ' + b.avg + ' min' : '') + '</strong></div>';
+    }).join("") + '<p class="text-sm text-faint" style="margin:8px 0 0;">Retard moyen en minutes indiqué à droite.</p>';
+  }
+  LM.badgeListHtml = badgeListHtml;
+
+  // ------------------------------------------------------------------
+  // Bacs, pires jours et distances (km saisis au journal)
+  // ------------------------------------------------------------------
+  var JOUR_COURT = ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"];
+  function dayShort(iso) { return JOUR_COURT[new Date(iso + "T12:00:00").getDay()] + " " + DB.fmtDate(iso); }
+  function r1(n) { return Math.round(n * 10) / 10; }
+  function fmt1(n) { return r1(n).toLocaleString("fr-FR"); }
+  function rkBar(pct) { return '<span class="rk-bar"><span class="rk-bar-fill" style="width:' + Math.max(2, Math.min(100, Math.round(pct))) + '%"></span></span>'; }
+  function periodDays() {
+    var out = [];
+    for (var d = new Date(period.start); d <= new Date(period.end) && out.length < 800; d.setDate(d.getDate() + 1)) out.push(d.toISOString().slice(0, 10));
+    return out;
+  }
+
+  // Cinq tranches de km de même largeur (arrondie à 5 km) couvrant les valeurs données. Partagée avec
+  // la page Retards (LM.kmBins).
+  function kmBins(values) {
+    if (!values.length) return { labels: [], counts: [], step: 5, index: function () { return 0; } };
+    var max = Math.max.apply(null, values);
+    var step = Math.max(5, Math.ceil(max / 25) * 5);
+    var labels = [], counts = [0, 0, 0, 0, 0];
+    for (var i = 0; i < 5; i++) labels.push((i * step) + "–" + ((i + 1) * step) + " km");
+    var index = function (v) { return Math.min(4, Math.floor(v / step)); };
+    values.forEach(function (v) { counts[index(v)]++; });
+    return { labels: labels, counts: counts, step: step, index: index };
+  }
+  LM.kmBins = kmBins;
+
+  // Une ligne par livreur et par jour : les entrées de la journée (tous entrepôts) sont additionnées.
+  function livreurDays(rows) {
+    var map = {};
+    rows.forEach(function (r) {
+      if (!r.livreurId && !r.livreurNom) return;
+      var k = livreurKey(r) + "|" + r.date;
+      var g = map[k] = map[k] || { label: livreurLabel(r), date: r.date, bacs: 0, km: 0, liv: 0, ents: {} };
+      g.bacs += Number(r.nbBacs) || 0; g.km += Number(r.km) || 0; g.liv += Number(r.nbLivraisons) || 0;
+      g.ents[entrepotLabel(r)] = true;
+    });
+    return Object.keys(map).map(function (k) { var g = map[k]; g.entLabels = Object.keys(g.ents).join(", "); return g; });
+  }
+
+  // Moyenne par jour de la semaine d'une valeur journalière { date: valeur }.
+  function weekdayAverages(byDay) {
+    var wd = {};
+    Object.keys(byDay).forEach(function (d) {
+      var k = new Date(d + "T12:00:00").getDay();
+      if (!wd[k]) wd[k] = { sum: 0, nb: 0 };
+      wd[k].sum += byDay[d]; wd[k].nb++;
+    });
+    var order = [1, 2, 3, 4, 5, 6, 0].filter(function (k) { return wd[k]; });
+    return { labels: order.map(function (k) { return JOUR_COURT[k]; }), values: order.map(function (k) { return r1(wd[k].sum / wd[k].nb); }) };
+  }
+
+  function sortDesc(list, field) { return list.slice().sort(function (a, b) { return (b[field] - a[field]) || (a.date < b.date ? 1 : -1); }); }
+
+  // --- Analyse des bacs ------------------------------------------------------------------
+  function bacsAnalysis(rows) {
+    var ld = livreurDays(rows).filter(function (g) { return g.bacs > 0; });
+    var byDay = {};
+    rows.forEach(function (r) { var b = Number(r.nbBacs) || 0; if (b > 0) byDay[r.date] = (byDay[r.date] || 0) + b; });
+    var total = sumField(rows, "nbBacs"), liv = sumField(rows, "nbLivraisons");
+    var nbJours = Object.keys(byDay).length;
+    var A = { total: total, nbJours: nbJours, nbLivJours: ld.length, byDay: byDay };
+    A.moyJour = nbJours ? total / nbJours : 0;
+    A.moyLivJour = ld.length ? ld.reduce(function (a, g) { return a + g.bacs; }, 0) / ld.length : 0;
+    A.parLivraison = liv ? total / liv : null;
+    var desc = sortDesc(ld, "bacs");
+    A.top = desc.slice(0, 5);
+    A.bottom = desc.slice().reverse().slice(0, 5);
+    A.max = desc.length ? desc[0] : null;
+    A.min = desc.length ? desc[desc.length - 1] : null;
+    var byLiv = {};
+    ld.forEach(function (g) {
+      var o = byLiv[g.label] = byLiv[g.label] || { label: g.label, days: 0, bacs: 0, max: 0 };
+      o.days++; o.bacs += g.bacs; if (g.bacs > o.max) o.max = g.bacs;
+    });
+    A.livs = Object.keys(byLiv).map(function (k) { var o = byLiv[k]; o.avg = o.bacs / o.days; return o; }).sort(function (a, b) { return b.avg - a.avg; });
+    A.wd = weekdayAverages(byDay);
+    return A;
+  }
+
+  function renderBacsSection(rows) {
+    var host = document.getElementById("bacsSection");
+    if (!host) return;
+    var A = bacsAnalysis(rows);
+    if (!A.nbLivJours) { host.innerHTML = ""; return; }
+    var sub = function (t) { return '<div class="kpi-trend flat">' + LM.escapeHtml(t) + '</div>'; };
+    host.innerHTML =
+      '<div class="card-header" style="margin:4px 0 12px;"><div><h2 style="margin:0;">Bacs livrés</h2><p class="text-sm" style="margin:2px 0 0;">Moyennes et records calculés par livreur et par jour (tous les entrepôts de la journée additionnés). Seuls les jours où des bacs ont été saisis comptent.</p></div></div>' +
+      '<div class="grid grid-4" style="margin-bottom:22px;">' +
+        kpi("box", "Moyenne de bacs par jour", fmt1(A.moyJour), sub("équipe entière · " + A.nbJours + " jour" + (A.nbJours > 1 ? "s" : ""))) +
+        kpi("box", "Moyenne par livreur et par jour", fmt1(A.moyLivJour), sub(A.parLivraison != null ? fmt1(A.parLivraison) + " bac(s) par livraison" : "—")) +
+        kpi("trend", "Plus haut total (livreur / jour)", DB.fmtNum(A.max.bacs), sub(A.max.label + " · " + DB.fmtDate(A.max.date))) +
+        kpi("alert", "Plus bas total (livreur / jour)", DB.fmtNum(A.min.bacs), sub(A.min.label + " · " + DB.fmtDate(A.min.date))) +
+      '</div>' +
+      '<div class="grid grid-2">' +
+        '<div class="card"><h3>Bacs par jour</h3><p class="text-sm">Total de l\'équipe, avec la moyenne de la période.</p><div id="chartBacsDay" style="margin-top:10px;"></div></div>' +
+        '<div class="card"><h3>Moyenne de bacs par livreur et par jour</h3><p class="text-sm">Livreurs classés du plus au moins chargé en bacs.</p><div id="chartBacsLiv" style="margin-top:10px;"></div></div>' +
+      '</div>' +
+      '<div class="grid grid-2">' +
+        '<div class="card"><h3>Bacs moyens par jour de la semaine</h3><p class="text-sm">Total de l\'équipe, moyenne sur les jours saisis.</p><div id="chartBacsWd" style="margin-top:10px;"></div></div>' +
+        '<div class="card"><h3>Records de bacs (livreur / jour)</h3><p class="text-sm">Total d\'un livreur sur sa journée.</p>' +
+          '<div class="rk-grid" style="grid-template-columns:1fr 1fr;"><div><h4 class="rk-title">Les plus hauts</h4>' + recordRows(A.top, "bacs", A.max.bacs, " bacs") + '</div>' +
+          '<div><h4 class="rk-title">Les plus bas</h4>' + recordRows(A.bottom, "bacs", A.max.bacs, " bacs") + '</div></div></div>' +
+      '</div>';
+    var days = periodDays();
+    LMCharts.lineChart(document.getElementById("chartBacsDay"), {
+      labels: days.map(function (iso) { return iso.slice(8, 10) + "/" + iso.slice(5, 7); }),
+      series: [{ name: "Bacs", data: days.map(function (d) { return A.byDay[d] || 0; }) }, { name: "Moyenne", color: "#9aa1b1", data: days.map(function () { return r1(A.moyJour); }) }],
+      height: 240
+    });
+    var lv = A.livs.slice(0, 10);
+    LMCharts.barChart(document.getElementById("chartBacsLiv"), { labels: lv.map(function (o) { return o.label; }), series: [{ name: "Moyenne de bacs / jour", data: lv.map(function (o) { return r1(o.avg); }) }], height: 240 });
+    LMCharts.barChart(document.getElementById("chartBacsWd"), { labels: A.wd.labels, series: [{ name: "Bacs / jour", data: A.wd.values }], height: 240 });
+  }
+
+  // Lignes « livreur · date · valeur » pour les records.
+  function recordRows(list, field, maxVal, unit) {
+    if (!list.length) return '<p class="text-sm text-faint" style="margin:0;">Aucune donnée.</p>';
+    return list.map(function (g, i) {
+      return '<div class="rk-row"><span class="rk-rank">' + (i + 1) + '</span><span class="rk-label" style="min-width:0;flex:1 1 auto;">' + LM.escapeHtml(g.label) + ' <span class="text-faint">· ' + dayShort(g.date) + '</span></span>' + rkBar(maxVal ? g[field] / maxVal * 100 : 0) + '<strong class="rk-val" style="min-width:64px;">' + fmt1(g[field]) + unit + '</strong></div>';
+    }).join("");
+  }
+
+  // --- Pires jours -----------------------------------------------------------------------
+  function worstDaysAnalysis(rows) {
+    var map = {};
+    rows.forEach(function (r) {
+      var d = map[r.date] = map[r.date] || { date: r.date, cmd: 0, bacs: 0, km: 0, ret: 0, pa: 0, ph: 0, pr: 0 };
+      var rt = sumRetard([r]);
+      d.cmd += Number(r.nbLivraisons) || 0; d.bacs += Number(r.nbBacs) || 0; d.km += Number(r.km) || 0; d.ret += rt;
+      if (r.nbEnAvance != null || r.nbALHeure != null) { d.pa += Number(r.nbEnAvance) || 0; d.ph += Number(r.nbALHeure) || 0; d.pr += rt; }
+    });
+    var days = Object.keys(map).map(function (k) { return map[k]; }).filter(function (d) { return d.cmd > 0; });
+    days.forEach(function (d) {
+      d.taux = d.ret / d.cmd * 100;
+      d.pt = d.pa + d.ph + d.pr;
+      d.ponct = d.pt ? (d.pa + d.ph) / d.pt * 100 : null;
+    });
+    var W = { nbJours: days.length };
+    var totCmd = days.reduce(function (a, d) { return a + d.cmd; }, 0), totRet = days.reduce(function (a, d) { return a + d.ret; }, 0);
+    var withBacs = days.filter(function (d) { return d.bacs > 0; });
+    var totPA = days.reduce(function (a, d) { return a + d.pa + d.ph; }, 0), totPT = days.reduce(function (a, d) { return a + d.pt; }, 0);
+    W.avg = {
+      cmd: days.length ? totCmd / days.length : 0,
+      bacs: withBacs.length ? withBacs.reduce(function (a, d) { return a + d.bacs; }, 0) / withBacs.length : 0,
+      ret: days.length ? totRet / days.length : 0,
+      taux: totCmd ? totRet / totCmd * 100 : 0,
+      ponct: totPT ? totPA / totPT * 100 : null
+    };
+    var asc = function (list, f) { return list.slice().sort(function (a, b) { return (a[f] - b[f]) || (b.cmd - a.cmd) || (a.date < b.date ? 1 : -1); }); };
+    W.cmd = asc(days, "cmd").slice(0, 5);
+    W.bacs = asc(withBacs, "bacs").slice(0, 5);
+    W.ret = days.filter(function (d) { return d.ret > 0; }).sort(function (a, b) { return (b.ret - a.ret) || (b.taux - a.taux) || (a.date < b.date ? 1 : -1); }).slice(0, 5);
+    W.taux = days.filter(function (d) { return d.ret > 0; }).sort(function (a, b) { return (b.taux - a.taux) || (b.ret - a.ret) || (a.date < b.date ? 1 : -1); }).slice(0, 5);
+    W.ponct = days.filter(function (d) { return d.pt > 0; }).sort(function (a, b) { return (a.ponct - b.ponct) || (b.pt - a.pt) || (a.date < b.date ? 1 : -1); }).slice(0, 5);
+    // Jours de la semaine les plus souvent présents dans ces classements (chaque date comptée une fois).
+    var seen = {}, wdc = {};
+    [W.cmd, W.bacs, W.ret, W.taux, W.ponct].forEach(function (l) { l.forEach(function (d) { if (!seen[d.date]) { seen[d.date] = true; var k = new Date(d.date + "T12:00:00").getDay(); wdc[k] = (wdc[k] || 0) + 1; } }); });
+    W.weekdays = Object.keys(wdc).map(function (k) { return { label: JOUR_COURT[k], n: wdc[k] }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 3);
+    return W;
+  }
+
+  function gapTxt(v, avg) {
+    if (!avg) return "";
+    var p = Math.round((v / avg - 1) * 100);
+    return (p > 0 ? "+" : (p < 0 ? "−" : "")) + Math.abs(p) + " % vs moyenne";
+  }
+
+  // Définition commune (page + PDF) des cinq classements de pires jours.
+  function worstDayLists(W) {
+    var pct = function (n) { return fmt1(n) + " %"; };
+    return [
+      { key: "cmd", title: "Moins de commandes", list: W.cmd, val: function (d) { return DB.fmtNum(d.cmd); }, num: function (d) { return d.cmd; },
+        sub: function (d) { return gapTxt(d.cmd, W.avg.cmd) + " (moyenne " + DB.fmtNum(Math.round(W.avg.cmd)) + ")"; }, empty: "Aucun jour." },
+      { key: "bacs", title: "Moins de bacs", list: W.bacs, val: function (d) { return DB.fmtNum(d.bacs); }, num: function (d) { return d.bacs; },
+        sub: function (d) { return gapTxt(d.bacs, W.avg.bacs) + " (moyenne " + DB.fmtNum(Math.round(W.avg.bacs)) + ") · " + DB.fmtNum(d.cmd) + " commandes"; }, empty: "Aucun bac saisi." },
+      { key: "ret", title: "Plus de retards", list: W.ret, val: function (d) { return DB.fmtNum(d.ret); }, num: function (d) { return d.ret; },
+        sub: function (d) { return pct(d.taux) + " des " + DB.fmtNum(d.cmd) + " commandes (moyenne " + fmt1(W.avg.ret) + " / jour)"; }, empty: "Aucun retard signalé." },
+      { key: "taux", title: "Plus fort taux de retard", list: W.taux, val: function (d) { return pct(d.taux); }, num: function (d) { return d.taux; },
+        sub: function (d) { return d.ret + " retard" + (d.ret > 1 ? "s" : "") + " sur " + DB.fmtNum(d.cmd) + " commandes (moyenne " + pct(W.avg.taux) + ")"; }, empty: "Aucun retard signalé." },
+      { key: "ponct", title: "Moins bonne ponctualité", list: W.ponct, val: function (d) { return pct(d.ponct); }, num: function (d) { return 100 - d.ponct; },
+        sub: function (d) { return DB.fmtNum(d.pt) + " commandes classées, dont " + d.pr + " en retard" + (W.avg.ponct != null ? " (moyenne " + pct(W.avg.ponct) + ")" : ""); }, empty: "Ponctualité non renseignée." }
+    ];
+  }
+
+  function renderWorstDays(rows) {
+    var host = document.getElementById("worstDaysCard");
+    if (!host) return;
+    var W = worstDaysAnalysis(rows);
+    if (!W.nbJours) { host.innerHTML = '<h3>Pires jours de la période</h3><p class="text-sm text-faint" style="margin:0;">Aucune livraison sur cette période.</p>'; return; }
+    var lists = worstDayLists(W);
+    host.innerHTML =
+      '<div class="card-header"><div><h3 style="margin:0;">Pires jours de la période</h3><p class="text-sm" style="margin:2px 0 0;">Les 5 jours les plus faibles selon chaque critère, comparés à la moyenne des ' + W.nbJours + ' jour' + (W.nbJours > 1 ? 's' : '') + ' d\'activité.</p></div></div>' +
+      '<div class="rk-grid">' + lists.map(function (L) {
+        var max = L.list.length ? Math.max.apply(null, L.list.map(L.num)) : 1;
+        return '<div><h4 class="rk-title">' + L.title + '</h4>' + (L.list.length ? L.list.map(function (d, i) {
+          return '<div class="rk-row"><span class="rk-rank">' + (i + 1) + '</span><span class="rk-label">' + dayShort(d.date) + '</span>' + rkBar(max ? L.num(d) / max * 100 : 0) + '<strong class="rk-val">' + L.val(d) + '</strong></div>' +
+            '<div class="text-sm text-faint" style="margin:-2px 0 6px 28px;">' + LM.escapeHtml(L.sub(d)) + '</div>';
+        }).join("") : '<p class="text-sm text-faint" style="margin:0;">' + L.empty + '</p>') + '</div>';
+      }).join("") + '</div>' +
+      (W.weekdays.length ? '<p class="hint" style="margin-top:10px;">Jours de la semaine les plus souvent concernés : ' + W.weekdays.map(function (x) { return x.label + " (" + x.n + ")"; }).join(", ") + '.</p>' : '');
+  }
+
+  // --- Analyse des distances -------------------------------------------------------------
+  function distanceAnalysis(rows) {
+    var ld = livreurDays(rows).filter(function (g) { return g.km > 0; });
+    var byDay = {};
+    rows.forEach(function (r) { var k = Number(r.km) || 0; if (k > 0) byDay[r.date] = (byDay[r.date] || 0) + k; });
+    var total = sumField(rows, "km"), liv = sumField(rows, "nbLivraisons"), bacs = sumField(rows, "nbBacs");
+    var nbJours = Object.keys(byDay).length;
+    var A = { total: total, nbJours: nbJours, nbLivJours: ld.length, byDay: byDay };
+    A.moyJour = nbJours ? total / nbJours : 0;
+    A.moyLivJour = ld.length ? ld.reduce(function (a, g) { return a + g.km; }, 0) / ld.length : 0;
+    A.parLiv = liv ? total / liv : null;
+    A.parBac = bacs ? total / bacs : null;
+    var desc = sortDesc(ld, "km");
+    A.top = desc.slice(0, 5); A.bottom = desc.slice().reverse().slice(0, 5);
+    A.max = desc.length ? desc[0] : null; A.min = desc.length ? desc[desc.length - 1] : null;
+    var group = function (labelFn, keyFn) {
+      var m = {};
+      rows.forEach(function (r) {
+        if (!(Number(r.km) > 0)) return;
+        var k = keyFn(r), g = m[k] = m[k] || { label: labelFn(r), km: 0, liv: 0, bacs: 0, days: {} };
+        g.km += Number(r.km) || 0; g.liv += Number(r.nbLivraisons) || 0; g.bacs += Number(r.nbBacs) || 0; g.days[r.date] = true;
+      });
+      return Object.keys(m).map(function (k) {
+        var g = m[k]; g.nbJ = Object.keys(g.days).length;
+        g.kmJour = g.nbJ ? g.km / g.nbJ : 0; g.kmLiv = g.liv ? g.km / g.liv : null; g.kmBac = g.bacs ? g.km / g.bacs : null;
+        return g;
+      }).sort(function (a, b) { return b.km - a.km; });
+    };
+    A.livs = group(livreurLabel, livreurKey);
+    A.ents = group(entrepotLabel, entrepotKey);
+    A.bins = kmBins(ld.map(function (g) { return g.km; }));
+    A.wd = weekdayAverages(byDay);
+    return A;
+  }
+
+  function renderDistSection(rows) {
+    var host = document.getElementById("distSection");
+    if (!host) return;
+    var A = distanceAnalysis(rows);
+    if (!A.nbLivJours) { host.innerHTML = ""; return; }
+    var sub = function (t) { return '<div class="kpi-trend flat">' + LM.escapeHtml(t) + '</div>'; };
+    var tbl = function (list, firstLabel) {
+      return '<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>' + firstLabel + '</th><th class="num">Km</th><th class="num">Jours</th><th class="num">Km / jour</th><th class="num">Km / livraison</th><th class="num">Km / bac</th></tr></thead><tbody>' +
+        list.map(function (g) {
+          return '<tr><td>' + LM.escapeHtml(g.label) + '</td><td class="num">' + DB.fmtNum(Math.round(g.km)) + '</td><td class="num">' + g.nbJ + '</td><td class="num">' + fmt1(g.kmJour) + '</td><td class="num">' + (g.kmLiv != null ? fmt1(g.kmLiv) : "—") + '</td><td class="num">' + (g.kmBac != null ? fmt1(g.kmBac) : "—") + '</td></tr>';
+        }).join("") + '</tbody></table></div>';
+    };
+    host.innerHTML =
+      '<div class="card-header" style="margin:4px 0 12px;"><div><h2 style="margin:0;">Distances parcourues</h2><p class="text-sm" style="margin:2px 0 0;">Basé sur les kilomètres saisis au journal des livraisons (ils incluent les tournées des clients en retard). Seuls les jours avec des km saisis comptent.</p></div></div>' +
+      '<div class="grid grid-4" style="margin-bottom:22px;">' +
+        kpi("zones", "Km moyens par jour", fmt1(A.moyJour), sub("équipe entière · " + DB.fmtNum(Math.round(A.total)) + " km au total")) +
+        kpi("zones", "Km moyens par livreur et par jour", fmt1(A.moyLivJour), sub(A.nbLivJours + " journée(s) de livreur")) +
+        kpi("truck", "Km par livraison", A.parLiv != null ? fmt1(A.parLiv) : "—", sub("km parcourus ÷ livraisons")) +
+        kpi("box", "Km par bac", A.parBac != null ? fmt1(A.parBac) : "—", sub("km parcourus ÷ bacs livrés")) +
+      '</div>' +
+      '<div class="grid grid-2">' +
+        '<div class="card"><h3>Km par jour</h3><p class="text-sm">Total de l\'équipe, avec la moyenne de la période.</p><div id="chartKmDay" style="margin-top:10px;"></div></div>' +
+        '<div class="card"><h3>Km par entrepôt</h3><p class="text-sm">Kilomètres parcourus au départ de chaque site.</p><div id="chartKmEnt" style="margin-top:10px;"></div></div>' +
+      '</div>' +
+      '<div class="grid grid-2">' +
+        '<div class="card"><h3>Répartition des journées par distance</h3><p class="text-sm">Nombre de journées de livreur par tranche de km parcourus.</p><div id="chartKmBins" style="margin-top:10px;"></div></div>' +
+        '<div class="card"><h3>Km moyens par jour de la semaine</h3><p class="text-sm">Total de l\'équipe, moyenne sur les jours saisis.</p><div id="chartKmWd" style="margin-top:10px;"></div></div>' +
+      '</div>' +
+      '<div class="grid grid-2">' +
+        '<div class="card"><h3>Efficacité des tournées par livreur</h3><p class="text-sm">Du plus au moins de km parcourus.</p>' + tbl(A.livs.slice(0, 12), "Livreur") + '</div>' +
+        '<div class="card"><h3>Efficacité des tournées par entrepôt</h3><p class="text-sm">Km rapportés au nombre de livraisons et de bacs.</p>' + tbl(A.ents, "Entrepôt") + '</div>' +
+      '</div>' +
+      '<div class="card"><h3>Records de distance (livreur / jour)</h3><p class="text-sm">Km d\'un livreur sur sa journée.</p>' +
+        '<div class="rk-grid" style="grid-template-columns:1fr 1fr;"><div><h4 class="rk-title">Les plus longues journées</h4>' + recordRows(A.top, "km", A.max.km, " km") + '</div>' +
+        '<div><h4 class="rk-title">Les plus courtes journées</h4>' + recordRows(A.bottom, "km", A.max.km, " km") + '</div></div></div>';
+    var days = periodDays();
+    LMCharts.lineChart(document.getElementById("chartKmDay"), {
+      labels: days.map(function (iso) { return iso.slice(8, 10) + "/" + iso.slice(5, 7); }),
+      series: [{ name: "Km", data: days.map(function (d) { return r1(A.byDay[d] || 0); }) }, { name: "Moyenne", color: "#9aa1b1", data: days.map(function () { return r1(A.moyJour); }) }],
+      height: 240
+    });
+    LMCharts.barChart(document.getElementById("chartKmEnt"), { labels: A.ents.map(function (g) { return g.label; }), series: [{ name: "Km", data: A.ents.map(function (g) { return Math.round(g.km); }) }], height: 240 });
+    LMCharts.barChart(document.getElementById("chartKmBins"), { labels: A.bins.labels, series: [{ name: "Journées de livreur", data: A.bins.counts }], height: 240 });
+    LMCharts.barChart(document.getElementById("chartKmWd"), { labels: A.wd.labels, series: [{ name: "Km / jour", data: A.wd.values }], height: 240 });
   }
 
   // ------------------------------------------------------------------
@@ -7412,6 +7757,10 @@
     });
 
     renderPunctCharts(rows);
+    renderBacsSection(rows);
+    renderDistSection(rows);
+    renderRankings();
+    renderWorstDays(rows);
   }
 
   // Export Excel de la période : journal détaillé + synthèses par entrepôt et par livreur.
@@ -7577,6 +7926,9 @@
             { key: "entrepots", label: "Répartition par entrepôt" },
             { key: "livreurs", label: "Top livreurs" },
             { key: "classements", label: "Classements de la période" },
+            { key: "bacs", label: "Bacs livrés (moyennes, records livreur / jour)" },
+            { key: "pires", label: "Pires jours de la période (commandes, bacs, retards, ponctualité)" },
+            { key: "distances", label: "Distances parcourues (km du journal)" },
             { key: "retards", label: "Analyse des retards (temps, distance, motifs)" },
             { key: "controle", label: "Contrôle des imports" },
             { key: "detail", label: "Détail des entrées du journal" }
@@ -7667,6 +8019,11 @@
     var joursAvecDonnees = {}; rows.forEach(function (r) { joursAvecDonnees[r.date] = true; });
     var nbJoursData = Object.keys(joursAvecDonnees).length;
 
+    function recTable(list, field) {
+      if (!list.length) return '<p class="pr-desc">Aucune donnée.</p>';
+      return '<table class="pr-table"><thead><tr><th>#</th><th>Livreur</th><th>Date</th><th class="num">' + (field === "km" ? "Km" : "Bacs") + '</th></tr></thead><tbody>' +
+        list.map(function (g, i) { return '<tr><td>' + (i + 1) + '</td><td>' + LM.escapeHtml(g.label) + '</td><td>' + dayShort(g.date) + '</td><td class="num">' + (field === "km" ? fmt1(g[field]) : DB.fmtNum(g[field])) + '</td></tr>'; }).join("") + '</tbody></table>';
+    }
     var body = "";
 
     if (f.sections.kpis) {
@@ -7817,6 +8174,67 @@
       }
     }
 
+    if (f.sections.bacs) {
+      var BA = bacsAnalysis(rows);
+      body += '<div class="pr-section-title">Bacs livrés</div>';
+      if (!BA.nbLivJours) body += '<p class="pr-empty">Aucun bac saisi sur cette période.</p>';
+      else {
+        body += '<p class="pr-desc" style="margin-bottom:8px;">Moyennes et records calculés par livreur et par jour (tous entrepôts additionnés).</p>' +
+          '<div class="pr-kpis">' + kp("Moyenne de bacs par jour", fmt1(BA.moyJour), '<div class="pr-kpi-sub">équipe entière · ' + BA.nbJours + ' jour(s)</div>') +
+            kp("Moyenne par livreur et par jour", fmt1(BA.moyLivJour), '<div class="pr-kpi-sub">' + (BA.parLivraison != null ? fmt1(BA.parLivraison) + " bac(s) par livraison" : "—") + '</div>') +
+            kp("Plus haut total", DB.fmtNum(BA.max.bacs), '<div class="pr-kpi-sub">' + LM.escapeHtml(BA.max.label) + ' · ' + DB.fmtDate(BA.max.date) + '</div>') +
+            kp("Plus bas total", DB.fmtNum(BA.min.bacs), '<div class="pr-kpi-sub">' + LM.escapeHtml(BA.min.label) + ' · ' + DB.fmtDate(BA.min.date) + '</div>') + '</div>' +
+          '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Moyenne de bacs par livreur et par jour</div>' +
+            LM.prBars(BA.livs.slice(0, 10).map(function (o) { return { label: o.label, value: o.avg, text: fmt1(o.avg) }; })) + '</div>' +
+          '<div class="pr-avoid"><div class="pr-sub">Bacs moyens par jour de la semaine</div>' +
+            LM.prBars(BA.wd.labels.map(function (l, i) { return { label: l, value: BA.wd.values[i], text: fmt1(BA.wd.values[i]) }; })) + '</div></div>' +
+          '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Les plus hauts totaux (livreur / jour)</div>' + recTable(BA.top, "bacs") + '</div>' +
+          '<div class="pr-avoid"><div class="pr-sub">Les plus bas totaux (livreur / jour)</div>' + recTable(BA.bottom, "bacs") + '</div></div>';
+      }
+    }
+
+    if (f.sections.pires) {
+      var WA = worstDaysAnalysis(rows);
+      body += '<div class="pr-section-title">Pires jours de la période</div>';
+      if (!WA.nbJours) body += '<p class="pr-empty">Aucune livraison sur cette période.</p>';
+      else {
+        body += '<p class="pr-desc" style="margin-bottom:8px;">Les 5 jours les plus faibles selon chaque critère, comparés à la moyenne de la période (' + WA.nbJours + ' jour(s) avec livraisons).</p>' +
+          '<div class="pr-two">' + worstDayLists(WA).map(function (L) {
+            return '<div class="pr-avoid"><div class="pr-sub">' + L.title + '</div>' + (L.list.length ?
+              '<table class="pr-table"><thead><tr><th>#</th><th>Jour</th><th class="num">Valeur</th><th>Détail</th></tr></thead><tbody>' +
+                L.list.map(function (d, i) { return '<tr><td>' + (i + 1) + '</td><td>' + dayShort(d.date) + '</td><td class="num" style="white-space:nowrap;">' + L.val(d) + '</td><td><span class="pr-desc">' + LM.escapeHtml(L.sub(d)) + '</span></td></tr>'; }).join("") +
+              '</tbody></table>' : '<p class="pr-desc">' + L.empty + '</p>') + '</div>';
+          }).join("") + '</div>' +
+          (WA.weekdays.length ? '<p class="pr-desc">Jours de la semaine les plus souvent concernés : ' + WA.weekdays.map(function (x) { return x.label + " (" + x.n + ")"; }).join(", ") + '.</p>' : '');
+      }
+    }
+
+    if (f.sections.distances) {
+      var DA = distanceAnalysis(rows);
+      body += '<div class="pr-section-title">Distances parcourues</div>';
+      if (!DA.nbLivJours) body += '<p class="pr-empty">Aucun kilométrage saisi sur cette période.</p>';
+      else {
+        var effTbl = function (list, first) {
+          return '<table class="pr-table"><thead><tr><th>' + first + '</th><th class="num">Km</th><th class="num">Jours</th><th class="num">Km / jour</th><th class="num">Km / livr.</th><th class="num">Km / bac</th></tr></thead><tbody>' +
+            list.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.label) + '</td><td class="num">' + DB.fmtNum(Math.round(g.km)) + '</td><td class="num">' + g.nbJ + '</td><td class="num">' + fmt1(g.kmJour) + '</td><td class="num">' + (g.kmLiv != null ? fmt1(g.kmLiv) : "—") + '</td><td class="num">' + (g.kmBac != null ? fmt1(g.kmBac) : "—") + '</td></tr>'; }).join("") + '</tbody></table>';
+        };
+        body += '<p class="pr-desc" style="margin-bottom:8px;">Basé sur les kilomètres saisis au journal des livraisons.</p>' +
+          '<div class="pr-kpis">' + kp("Km moyens par jour", fmt1(DA.moyJour), '<div class="pr-kpi-sub">équipe · ' + DB.fmtNum(Math.round(DA.total)) + ' km au total</div>') +
+            kp("Km par livreur et par jour", fmt1(DA.moyLivJour), '<div class="pr-kpi-sub">' + DA.nbLivJours + ' journée(s) de livreur</div>') +
+            kp("Km par livraison", DA.parLiv != null ? fmt1(DA.parLiv) : "—") + kp("Km par bac", DA.parBac != null ? fmt1(DA.parBac) : "—") + '</div>' +
+          '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Km par entrepôt</div>' +
+            LM.prBars(DA.ents.map(function (g) { return { label: g.label, value: g.km, text: DB.fmtNum(Math.round(g.km)) }; })) + '</div>' +
+          '<div class="pr-avoid"><div class="pr-sub">Km moyens par jour de la semaine</div>' +
+            LM.prBars(DA.wd.labels.map(function (l, i) { return { label: l, value: DA.wd.values[i], text: fmt1(DA.wd.values[i]) }; })) + '</div></div>' +
+          '<div class="pr-avoid"><div class="pr-sub">Répartition des journées de livreur par distance</div>' +
+            LM.prBars(DA.bins.labels.map(function (l, i) { return { label: l, value: DA.bins.counts[i], text: DA.bins.counts[i] }; })) + '</div>' +
+          '<div class="pr-sub">Efficacité des tournées par livreur</div>' + effTbl(DA.livs.slice(0, 15), "Livreur") +
+          '<div class="pr-avoid"><div class="pr-sub">Efficacité des tournées par entrepôt</div>' + effTbl(DA.ents, "Entrepôt") + '</div>' +
+          '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Les plus longues journées (livreur / jour)</div>' + recTable(DA.top, "km") + '</div>' +
+          '<div class="pr-avoid"><div class="pr-sub">Les plus courtes journées (livreur / jour)</div>' + recTable(DA.bottom, "km") + '</div></div>';
+      }
+    }
+
     if (f.sections.retards) {
       var A = retardAnalysis(rows);
       body += '<div class="pr-section-title">Analyse des retards</div>';
@@ -7833,7 +8251,9 @@
           '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Taux de retard par jour de la semaine</div>' +
             LM.prBars(A.wdLabels.map(function (l, i) { return { label: l, value: A.wdValues[i], text: fmtPct(A.wdValues[i]), color: COL.late }; })) + '</div>' +
           '<div class="pr-avoid"><div class="pr-sub">Motifs de retard les plus fréquents</div>' +
-            (A.motifs.length ? LM.prBars(A.motifs.slice(0, 8).map(function (m) { return { label: m.label, value: m.n, text: m.n }; })) : '<p class="pr-desc">Aucun justificatif renseigné.</p>') + '</div></div>';
+            (A.motifs.length ? LM.prBars(A.motifs.slice(0, 8).map(function (m) { return { label: m.label, value: m.n, text: m.n }; })) : '<p class="pr-desc">Aucun justificatif renseigné.</p>') + '</div></div>' +
+          (A.badgeKnown ? '<div class="pr-avoid"><div class="pr-sub">Temporalité pour badger (clients en retard)</div>' +
+            LM.prBars(A.badge.map(function (b) { return { label: b.label, value: b.n, text: b.n + " (" + Math.round(b.n / A.details.length * 100) + " %)" + (b.avg != null ? " · " + b.avg + " min" : ""), color: COL.late }; })) + '</div>' : '');
       }
     }
 
@@ -11137,7 +11557,7 @@
               var entLabel = r.entrepotId ? (DB.entrepotNom(r.entrepotId) || r.entrepotNom || "Entrepôt inconnu") : (r.entrepotNom || "Non renseigné");
               var ret = DB.retardPourLivraison(r.id);
               var n = ret ? (Number(ret.nbLivraisonsRetard) || 0) : 0;
-              return '<tr><td>' + DB.fmtDate(r.date) + '</td><td>' + LM.escapeHtml(entLabel) + '</td><td class="num">' + DB.fmtNum(r.nbLivraisons) + '</td><td class="num">' + DB.fmtNum(r.nbBacs) + '</td><td class="num">' + DB.fmtNum(r.km) + '</td><td class="num">' + (r.nbEnAvance != null && r.nbEnAvance !== "" ? DB.fmtNum(r.nbEnAvance) : "—") + '</td><td class="num">' + (r.nbALHeure != null && r.nbALHeure !== "" ? DB.fmtNum(r.nbALHeure) : "—") + '</td><td>' + (n > 0 ? pdfEtatBadge("pr-badge-warning", n + " en retard") : '<span class="pr-desc">Aucun</span>') + '</td><td>' + (ret && ret.clients && ret.clients.length && n > 0 ? ret.clients.map(function (c) { var bits = []; if (c.tempsRetard != null && c.tempsRetard !== "") bits.push(c.tempsRetard + " min"); var js = (c.justifications || []).map(function (k) { return DB.listeLabel("motifsRetard", k) || ""; }).filter(Boolean); if (js.length) bits.push(js.join(", ")); return '<div>' + LM.escapeHtml(DB.clientNom(c.clientId) || "Client supprimé") + (bits.length ? ' <span class="pr-desc">' + LM.escapeHtml(bits.join(" · ")) + '</span>' : '') + '</div>'; }).join("") : '<span class="pr-desc">—</span>') + '</td></tr>';
+              return '<tr><td>' + DB.fmtDate(r.date) + '</td><td>' + LM.escapeHtml(entLabel) + '</td><td class="num">' + DB.fmtNum(r.nbLivraisons) + '</td><td class="num">' + DB.fmtNum(r.nbBacs) + '</td><td class="num">' + DB.fmtNum(r.km) + '</td><td class="num">' + (r.nbEnAvance != null && r.nbEnAvance !== "" ? DB.fmtNum(r.nbEnAvance) : "—") + '</td><td class="num">' + (r.nbALHeure != null && r.nbALHeure !== "" ? DB.fmtNum(r.nbALHeure) : "—") + '</td><td>' + (n > 0 ? pdfEtatBadge("pr-badge-warning", n + " en retard") : '<span class="pr-desc">Aucun</span>') + '</td><td>' + (ret && ret.clients && ret.clients.length && n > 0 ? ret.clients.map(function (c) { var bits = []; if (c.tempsRetard != null && c.tempsRetard !== "") bits.push(c.tempsRetard + " min"); if (c.temporaliteBadge) bits.push("badge : " + (DB.listeLabel("temporalitesBadge", c.temporaliteBadge) || "valeur supprimée").toLowerCase()); var js = (c.justifications || []).map(function (k) { return DB.listeLabel("motifsRetard", k) || ""; }).filter(Boolean); if (js.length) bits.push(js.join(", ")); return '<div>' + LM.escapeHtml(DB.clientNom(c.clientId) || "Client supprimé") + (bits.length ? ' <span class="pr-desc">' + LM.escapeHtml(bits.join(" · ")) + '</span>' : '') + '</div>'; }).join("") : '<span class="pr-desc">—</span>') + '</td></tr>';
             }).join("") +
           '</tbody></table>';
         }
@@ -11206,6 +11626,16 @@
         usage: function (key) {
           return DB.list("retards").filter(function (r) {
             return (r.clients || []).some(function (c) { return (c.justifications || []).indexOf(key) !== -1; });
+          }).length;
+        },
+        usageLabel: "retard(s)"
+      },
+      {
+        name: "temporalitesBadge", title: "Temporalité pour badger",
+        subtitle: "Proposée dans Retards (cadre « Temporalité pour badger » de chaque client en retard) : le livreur a-t-il badgé avant, pendant ou après le créneau ?",
+        usage: function (key) {
+          return DB.list("retards").filter(function (r) {
+            return (r.clients || []).some(function (c) { return c.temporaliteBadge === key; });
           }).length;
         },
         usageLabel: "retard(s)"
@@ -13540,8 +13970,9 @@
           if ((Number(c.tempsRetard) || 0) > (Number(ex.tempsRetard) || 0)) ex.tempsRetard = c.tempsRetard;
           if (!ex.heureDebut && c.heureDebut) ex.heureDebut = c.heureDebut;
           if (!ex.heureFin && c.heureFin) ex.heureFin = c.heureFin;
+          if (!ex.temporaliteBadge && c.temporaliteBadge) ex.temporaliteBadge = c.temporaliteBadge;
         } else {
-          var copy = { clientId: id, tempsRetard: c.tempsRetard, heureDebut: c.heureDebut || "", heureFin: c.heureFin || "", justifications: (c.justifications || []).slice() };
+          var copy = { clientId: id, tempsRetard: c.tempsRetard, heureDebut: c.heureDebut || "", heureFin: c.heureFin || "", temporaliteBadge: c.temporaliteBadge || "", justifications: (c.justifications || []).slice() };
           byId[id] = copy; out.push(copy);
         }
       });
@@ -13975,7 +14406,7 @@
           // Détail propre à ce client (temps de retard + justificatifs) pour chaque signalement.
           var clientEntries = retards.map(function (r) {
             var ce = (r.clients || []).filter(function (c) { return c.clientId === client.id; })[0];
-            return { retard: r, tempsRetard: ce ? ce.tempsRetard : null, heureDebut: ce ? (ce.heureDebut || "") : "", heureFin: ce ? (ce.heureFin || "") : "", justifications: ce && Array.isArray(ce.justifications) ? ce.justifications : [] };
+            return { retard: r, tempsRetard: ce ? ce.tempsRetard : null, heureDebut: ce ? (ce.heureDebut || "") : "", heureFin: ce ? (ce.heureFin || "") : "", temporaliteBadge: ce ? (ce.temporaliteBadge || "") : "", justifications: ce && Array.isArray(ce.justifications) ? ce.justifications : [] };
           });
           var tempsList = clientEntries.map(function (e) { return Number(e.tempsRetard); }).filter(function (t) { return isFinite(t) && t > 0; });
           var tempsMoyen = tempsList.length ? Math.round(tempsList.reduce(function (a, b) { return a + b; }, 0) / tempsList.length) : null;
@@ -13988,7 +14419,7 @@
             (tempsMoyen != null ?
               '<div class="grid grid-2" style="margin:0 0 14px;">' + kpiC("clock", "Temps de retard moyen", tempsMoyen + " min") + '</div>' : "") +
             (clientEntries.length ?
-              '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Entrepôt</th><th class="num">Temps de retard</th><th>Créneau de commande</th><th>Justificatifs</th><th>Commentaire</th></tr></thead><tbody>' +
+              '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Entrepôt</th><th class="num">Temps de retard</th><th>Créneau de commande</th><th>Badge</th><th>Justificatifs</th><th>Commentaire</th></tr></thead><tbody>' +
                 clientEntries.map(function (e) {
                   var r = e.retard;
                   var liv = DB.get("livraisons", r.livraisonId);
@@ -13998,6 +14429,7 @@
                     '<td class="text-sm">' + (liv ? LM.escapeHtml(liv.entrepotNom || DB.entrepotNom(liv.entrepotId) || "—") : "—") + '</td>' +
                     '<td class="num">' + (e.tempsRetard != null ? DB.fmtNum(e.tempsRetard) + " min" : '<span class="text-faint">—</span>') + '</td>' +
                     '<td class="text-sm" style="white-space:nowrap;">' + ((e.heureDebut || e.heureFin) ? LM.escapeHtml((e.heureDebut || "?") + " – " + (e.heureFin || "?")) : '<span class="text-faint">—</span>') + '</td>' +
+                    '<td class="text-sm">' + (e.temporaliteBadge ? LM.escapeHtml(DB.listeLabel("temporalitesBadge", e.temporaliteBadge) || "Valeur supprimée") : '<span class="text-faint">—</span>') + '</td>' +
                     '<td class="text-sm">' + (justifsLabels.length ? LM.escapeHtml(justifsLabels.join(", ")) : '<span class="text-faint">—</span>') + '</td>' +
                     '<td class="text-sm">' + (r.commentaire ? LM.escapeHtml(r.commentaire) : '<span class="text-faint">—</span>') + '</td>' +
                   '</tr>';
@@ -14102,6 +14534,8 @@
         '<div class="card"><h3>Entrées avec vs sans retard</h3><p class="text-sm">Part des entrées du journal concernées par un retard.</p><div id="chartDonut" style="margin-top:10px;"></div></div>' +
       '</div>' +
       '<div class="card"><h3>Retards par justificatif</h3><p class="text-sm">Nombre de fois où chaque justificatif a été sélectionné, sur la période (liste personnalisable depuis Annexes).</p><div id="chartMotifs" style="margin-top:10px;"></div></div>' +
+      '<div class="card" id="retBadgeCard"></div>' +
+      '<div class="card" id="retDistCard"></div>' +
       '<div class="card" id="recidiveCard"></div>' +
       '<div class="card" id="clientsConcernesCard"></div>' +
       '<div class="card">' +
@@ -14119,6 +14553,8 @@
     renderPresetRow();
     renderKpis();
     renderCharts();
+    renderBadgeCard();
+    renderDistRetard();
     renderRecidivistes();
     renderClientsConcernes();
     renderJournalFilterCard();
@@ -14316,6 +14752,7 @@
         renderPresetRow();
         renderKpis();
         renderCharts();
+        renderBadgeCard(); renderDistRetard(); renderRecidivistes(); renderClientsConcernes();
         journalPage = 1;
         renderJournal();
       });
@@ -14329,6 +14766,7 @@
         period.preset = "custom"; period.start = s; period.end = e;
         renderKpis();
         renderCharts();
+        renderBadgeCard(); renderDistRetard(); renderRecidivistes(); renderClientsConcernes();
         journalPage = 1;
         renderJournal();
       });
@@ -14466,6 +14904,193 @@
   // jours consécutifs autorisé ou n'avait pas le repos minimum (réglages du Planning).
   // ------------------------------------------------------------------
   var RECIDIVE_SEUIL = 3;
+
+  // ------------------------------------------------------------------
+  // Retards et distances. Partagée par la page et l'export PDF.
+  //  - Côté journal : on rapproche les km parcourus (journal des livraisons, qui incluent déjà les
+  //    trajets vers les clients en retard) du taux de retard de la même entrée.
+  //  - Côté clients : distance (fiche client) des clients signalés en retard.
+  // ------------------------------------------------------------------
+  function pearson(xs, ys) {
+    var n = xs.length;
+    if (n < 3) return null;
+    var mx = 0, my = 0, i;
+    for (i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+    mx /= n; my /= n;
+    var sxy = 0, sxx = 0, syy = 0;
+    for (i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) * (xs[i] - mx); syy += (ys[i] - my) * (ys[i] - my); }
+    if (!sxx || !syy) return null;
+    return sxy / Math.sqrt(sxx * syy);
+  }
+  function corrText(r, n, what) {
+    if (r == null || n < 10) return "Pas assez d'entrées (au moins 10 nécessaires) pour mesurer un lien fiable.";
+    var a = Math.abs(r), force = a < 0.2 ? "aucun lien net" : a < 0.4 ? "un lien faible" : a < 0.6 ? "un lien modéré" : "un lien marqué";
+    if (a < 0.2) return "Aucun lien net entre " + what + " (corrélation " + (Math.round(r * 100) / 100).toLocaleString("fr-FR") + " sur " + n + " entrées).";
+    return "On observe " + force + " entre " + what + " : " + (r > 0 ? "plus la valeur augmente, plus le taux de retard a tendance à monter" : "plus la valeur augmente, plus le taux de retard a tendance à baisser") + " (corrélation " + (Math.round(r * 100) / 100).toLocaleString("fr-FR") + " sur " + n + " entrées).";
+  }
+  function avgOf(a) { return a.length ? a.reduce(function (s, x) { return s + x; }, 0) / a.length : null; }
+  function f1(n) { return (Math.round(n * 10) / 10).toLocaleString("fr-FR"); }
+
+  function distRetardAnalysis(livRows) {
+    var entries = [];
+    livRows.forEach(function (r) {
+      var km = Number(r.km) || 0, nb = Number(r.nbLivraisons) || 0;
+      if (km <= 0 || nb <= 0) return;
+      var ret = DB.retardPourLivraison(r.id);
+      var signaled = !!(ret && !ret.aucunRetard);
+      var nr = signaled ? (Number(ret.nbLivraisonsRetard) || 0) : 0;
+      var ts = [];
+      if (signaled) (ret.clients || []).forEach(function (c) { var t = Number(c.tempsRetard); if (c.tempsRetard != null && c.tempsRetard !== "" && isFinite(t) && t > 0) ts.push(t); });
+      entries.push({ r: r, km: km, nb: nb, ret: nr, taux: nr / nb * 100, kmLiv: km / nb, temps: ts });
+    });
+    var D = { entries: entries, n: entries.length };
+    var withR = entries.filter(function (e) { return e.ret > 0; }), withoutR = entries.filter(function (e) { return e.ret === 0; });
+    D.nWith = withR.length; D.nWithout = withoutR.length;
+    D.kmWith = avgOf(withR.map(function (e) { return e.km; }));
+    D.kmWithout = avgOf(withoutR.map(function (e) { return e.km; }));
+    D.kmLivWith = avgOf(withR.map(function (e) { return e.kmLiv; }));
+    D.kmLivWithout = avgOf(withoutR.map(function (e) { return e.kmLiv; }));
+    D.totalKm = entries.reduce(function (s, e) { return s + e.km; }, 0);
+    D.totalLiv = entries.reduce(function (s, e) { return s + e.nb; }, 0);
+    D.totalRet = entries.reduce(function (s, e) { return s + e.ret; }, 0);
+    D.taux = D.totalLiv ? D.totalRet / D.totalLiv * 100 : 0;
+    D.rKm = pearson(entries.map(function (e) { return e.km; }), entries.map(function (e) { return e.taux; }));
+    D.rKmLiv = pearson(entries.map(function (e) { return e.kmLiv; }), entries.map(function (e) { return e.taux; }));
+
+    // Tranches de km parcourus (par entrée du journal)
+    var bins = LM.kmBins(entries.map(function (e) { return e.km; }));
+    D.bins = bins.labels.map(function (l) { return { label: l, n: 0, liv: 0, ret: 0, temps: [], km: 0 }; });
+    if (entries.length) entries.forEach(function (e) {
+      var b = D.bins[bins.index(e.km)];
+      b.n++; b.liv += e.nb; b.ret += e.ret; b.km += e.km; e.temps.forEach(function (t) { b.temps.push(t); });
+    });
+    D.bins.forEach(function (b) { b.taux = b.liv ? b.ret / b.liv * 100 : 0; b.tempsAvg = b.temps.length ? Math.round(avgOf(b.temps)) : null; });
+    var binsOk = D.bins.filter(function (b) { return b.liv > 0; });
+    D.binTop = binsOk.slice().sort(function (a, b) { return b.taux - a.taux; })[0] || null;
+    D.binLow = binsOk.slice().sort(function (a, b) { return a.taux - b.taux; })[0] || null;
+
+    // Par entrepôt et par livreur
+    function group(keyFn, labelFn) {
+      var map = {};
+      entries.forEach(function (e) {
+        var k = keyFn(e.r);
+        var g = map[k] = map[k] || { label: labelFn(e.r), n: 0, km: 0, liv: 0, ret: 0 };
+        g.n++; g.km += e.km; g.liv += e.nb; g.ret += e.ret;
+      });
+      return Object.keys(map).map(function (k) {
+        var g = map[k];
+        g.kmEntry = g.km / g.n; g.kmLiv = g.liv ? g.km / g.liv : 0; g.taux = g.liv ? g.ret / g.liv * 100 : 0;
+        return g;
+      }).sort(function (a, b) { return b.kmLiv - a.kmLiv; });
+    }
+    D.ents = group(entrepotKey, entrepotLabel);
+    D.livs = group(function (r) { return r.livreurId || ("n:" + DB.normalizeStr(r.livreurNom || "")); }, livreurLabel);
+
+    // Constats en clair
+    var C = [];
+    if (D.kmWith != null && D.kmWithout != null) {
+      var diff = D.kmWithout ? Math.round((D.kmWith - D.kmWithout) / D.kmWithout * 100) : 0;
+      C.push("Les entrées avec retard totalisent en moyenne " + f1(D.kmWith) + " km, contre " + f1(D.kmWithout) + " km pour celles sans retard (" + (diff > 0 ? "+" : "") + diff + " %).");
+    }
+    if (D.binTop && D.binLow && D.binTop !== D.binLow) C.push("Tranche de km la plus touchée : " + D.binTop.label + " (" + f1(D.binTop.taux) + " % de retard) ; la moins touchée : " + D.binLow.label + " (" + f1(D.binLow.taux) + " %).");
+    C.push(corrText(D.rKm, D.n, "les km parcourus et le taux de retard"));
+    D.constats = C;
+
+    // Distances des clients en retard (fiche client)
+    var details = LM.retardAnalysis(livRows).details;
+    var cl = details.map(function (x) {
+      var c = DB.get("clients", x.clientId);
+      var km = c && c.distanceKm !== "" && c.distanceKm != null ? Number(c.distanceKm) : NaN;
+      return { clientId: x.clientId, nom: c ? c.nom : "Client supprimé", ville: c ? (c.ville || "") : "", km: isFinite(km) ? km : null, temps: x.temps, date: x.row.date };
+    });
+    var known = cl.filter(function (x) { return x.km != null; });
+    D.cl = { n: cl.length, nKnown: known.length, avg: avgOf(known.map(function (x) { return x.km; })), max: null, bins: [], top: [], avgAll: null, r: null };
+    D.cl.max = known.slice().sort(function (a, b) { return b.km - a.km; })[0] || null;
+    var allKm = DB.list("clients").map(function (c) { return (c.distanceKm !== "" && c.distanceKm != null) ? Number(c.distanceKm) : NaN; }).filter(function (v) { return isFinite(v); });
+    D.cl.avgAll = avgOf(allKm);
+    var cb = [["< 5 km", 0, 5], ["5–10 km", 5, 10], ["10–20 km", 10, 20], ["≥ 20 km", 20, Infinity]];
+    D.cl.bins = cb.map(function (b) {
+      var g = known.filter(function (x) { return x.km >= b[1] && x.km < b[2]; });
+      var ts = g.filter(function (x) { return x.temps != null; }).map(function (x) { return x.temps; });
+      return { label: b[0], n: g.length, tempsAvg: ts.length ? Math.round(avgOf(ts)) : null };
+    });
+    var withT = known.filter(function (x) { return x.temps != null; });
+    D.cl.r = withT.length >= 8 ? pearson(withT.map(function (x) { return x.km; }), withT.map(function (x) { return x.temps; })) : null;
+    D.cl.nT = withT.length;
+    var per = {};
+    known.forEach(function (x) { var g = per[x.clientId] = per[x.clientId] || { nom: x.nom, ville: x.ville, km: x.km, n: 0, ts: [] }; g.n++; if (x.temps != null) g.ts.push(x.temps); });
+    D.cl.top = Object.keys(per).map(function (k) { var g = per[k]; g.tempsAvg = g.ts.length ? Math.round(avgOf(g.ts)) : null; return g; }).sort(function (a, b) { return (b.km - a.km) || (b.n - a.n); }).slice(0, 6);
+    D.cl.unknown = cl.length - known.length;
+    return D;
+  }
+
+  function distRetardKpis(D, kp) {
+    return kp("zones", "Km moyens — entrées avec retard", D.kmWith != null ? f1(D.kmWith) + " km" : "—") +
+      kp("zones", "Km moyens — entrées sans retard", D.kmWithout != null ? f1(D.kmWithout) + " km" : "—") +
+      kp("trend", "Lien km ↔ taux de retard", (D.rKm != null && D.n >= 10) ? ("r = " + (Math.round(D.rKm * 100) / 100).toLocaleString("fr-FR")) : "—") +
+      kp("clients", "Distance moyenne des clients en retard", D.cl.avg != null ? f1(D.cl.avg) + " km" : "—");
+  }
+
+  function renderDistRetard() {
+    var host = document.getElementById("retDistCard");
+    if (!host) return;
+    var D = distRetardAnalysis(livraisonsInRange(period.start, period.end));
+    var head = '<div class="card-header"><div><h2>Retards et distances</h2><p>Km du journal comparés aux retards signalés, puis distance des clients en retard (fiche client).</p></div></div>';
+    if (!D.n && !D.cl.n) {
+      host.innerHTML = head + '<p class="text-sm text-faint" style="margin:0;">Aucune entrée avec des km renseignés ni client en retard sur cette période.</p>';
+      return;
+    }
+    function kp(ic, label, v) { return kpiR(ic, label, v); }
+    var html = head;
+    if (D.n) {
+      html += '<div class="grid grid-4" style="margin-bottom:14px;">' + distRetardKpis(D, kp) + '</div>' +
+        '<ul class="text-sm" style="margin:0 0 14px;padding-left:18px;line-height:1.7;">' + D.constats.map(function (c) { return '<li>' + LM.escapeHtml(c) + '</li>'; }).join("") + '</ul>' +
+        '<div class="grid grid-2">' +
+          '<div class="card"><h3>Taux de retard par tranche de km</h3><p class="text-sm">Retards ÷ livraisons des entrées du journal, regroupées selon leurs km.</p><div id="chartRdBins" style="margin-top:10px;"></div></div>' +
+          '<div class="card"><h3>Retard moyen par tranche de km</h3><p class="text-sm">Temps de retard moyen (minutes) des clients saisis.</p><div id="chartRdTemps" style="margin-top:10px;"></div></div>' +
+        '</div>' +
+        '<div class="grid grid-2">' +
+          '<div class="card"><h3>Entrepôts : km et retards</h3><p class="text-sm">Triés par km par livraison.</p><div class="table-wrap"><table><thead><tr><th>Entrepôt</th><th class="num">Km / entrée</th><th class="num">Km / livraison</th><th class="num">Taux de retard</th></tr></thead><tbody>' +
+            (D.ents.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.label) + '</td><td class="num">' + f1(g.kmEntry) + '</td><td class="num">' + f1(g.kmLiv) + '</td><td class="num">' + f1(g.taux) + ' %</td></tr>'; }).join("")) + '</tbody></table></div></div>' +
+          '<div class="card"><h3>Livreurs : km et retards</h3><p class="text-sm">Triés par km par livraison.</p><div class="table-wrap"><table><thead><tr><th>Livreur</th><th class="num">Km / entrée</th><th class="num">Km / livraison</th><th class="num">Taux de retard</th></tr></thead><tbody>' +
+            (D.livs.slice(0, 12).map(function (g) { return '<tr><td>' + LM.escapeHtml(g.label) + '</td><td class="num">' + f1(g.kmEntry) + '</td><td class="num">' + f1(g.kmLiv) + '</td><td class="num">' + f1(g.taux) + ' %</td></tr>'; }).join("")) + '</tbody></table></div></div>' +
+        '</div>';
+    } else {
+      html += '<p class="text-sm text-faint">Aucune entrée avec des km renseignés sur cette période : l\'analyse « km du journal » n\'est pas disponible.</p>';
+    }
+    html += '<h3 style="margin:8px 0 4px;">Distance des clients en retard</h3>';
+    if (!D.cl.nKnown) {
+      html += '<p class="text-sm text-faint" style="margin:0;">Aucun client en retard avec une distance renseignée sur cette période.</p>';
+    } else {
+      html += '<p class="text-sm" style="margin:0 0 10px;">' + D.cl.nKnown + ' retard(s) avec distance connue sur ' + D.cl.n + (D.cl.avgAll != null ? ' · distance moyenne de l\'ensemble des clients : ' + f1(D.cl.avgAll) + ' km' : '') +
+        (D.cl.max ? ' · plus éloigné : ' + LM.escapeHtml(D.cl.max.nom) + ' (' + f1(D.cl.max.km) + ' km, ' + DB.fmtDate(D.cl.max.date) + ')' : '') + '.</p>' +
+        '<p class="text-sm" style="margin:0 0 10px;">' + LM.escapeHtml(D.cl.r == null ? "Pas assez de retards chiffrés (au moins 8) pour mesurer le lien entre la distance du client et le temps de retard." : (Math.abs(D.cl.r) < 0.2 ? "Aucun lien net entre la distance du client et le temps de retard" : (D.cl.r > 0 ? "Plus le client est loin, plus le retard est long" : "Plus le client est loin, plus le retard est court")) + " (corrélation " + (Math.round(D.cl.r * 100) / 100).toLocaleString("fr-FR") + " sur " + D.cl.nT + " retards).") + '</p>' +
+        '<div class="grid grid-2">' +
+          '<div class="card"><h3>Temps de retard moyen par distance client</h3><p class="text-sm">Minutes, selon la distance de la fiche client.</p><div id="chartRdCl" style="margin-top:10px;"></div></div>' +
+          '<div class="card"><h3>Clients en retard les plus éloignés</h3><p class="text-sm">Distance, nombre de retards et retard moyen.</p><div class="table-wrap"><table><thead><tr><th>Client</th><th class="num">Distance</th><th class="num">Retards</th><th class="num">Retard moyen</th></tr></thead><tbody>' +
+            D.cl.top.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.nom) + (g.ville ? ' <span class="text-faint">· ' + LM.escapeHtml(g.ville) + '</span>' : '') + '</td><td class="num">' + f1(g.km) + ' km</td><td class="num">' + g.n + '</td><td class="num">' + (g.tempsAvg != null ? g.tempsAvg + ' min' : '—') + '</td></tr>'; }).join("") + '</tbody></table></div></div>' +
+        '</div>';
+    }
+    host.innerHTML = html;
+    if (D.n) {
+      LMCharts.barChart(document.getElementById("chartRdBins"), { labels: D.bins.map(function (b) { return b.label; }), series: [{ name: "Taux de retard", data: D.bins.map(function (b) { return Math.round(b.taux * 10) / 10; }) }], yFormat: function (v) { return (Math.round(v * 100) / 100).toLocaleString("fr-FR") + " %"; }, height: 240 });
+      LMCharts.barChart(document.getElementById("chartRdTemps"), { labels: D.bins.map(function (b) { return b.label; }), series: [{ name: "Retard moyen (min)", data: D.bins.map(function (b) { return b.tempsAvg || 0; }) }], height: 240 });
+    }
+    if (D.cl.nKnown) LMCharts.barChart(document.getElementById("chartRdCl"), { labels: D.cl.bins.map(function (b) { return b.label; }), series: [{ name: "Retard moyen (min)", data: D.cl.bins.map(function (b) { return b.tempsAvg || 0; }) }], height: 240 });
+  }
+
+  // Temporalité pour badger : répartition des clients en retard et retard moyen par valeur.
+  function renderBadgeCard() {
+    var host = document.getElementById("retBadgeCard");
+    if (!host) return;
+    var rows = livraisonsInRange(period.start, period.end);
+    var A = LM.retardAnalysis(rows);
+    var head = '<div class="card-header"><div><h2>Temporalité pour badger</h2><p>Le livreur a-t-il badgé avant, pendant ou après le créneau de commande ? (saisie dans « Gérer les retards », liste modifiable dans Annexes)</p></div></div>';
+    if (!A.details.length) { host.innerHTML = head + '<p class="text-sm text-faint" style="margin:0;">Aucun client en retard sur cette période.</p>'; return; }
+    if (!A.badgeKnown) { host.innerHTML = head + '<p class="text-sm text-faint" style="margin:0;">Aucune temporalité renseignée sur cette période (' + A.details.length + ' client(s) en retard).</p>'; return; }
+    host.innerHTML = head + '<div class="grid grid-2"><div><div id="chartRetBadgeP"></div></div><div>' + LM.badgeListHtml(A.badge, A.details.length) + '</div></div>';
+    LMCharts.barChart(document.getElementById("chartRetBadgeP"), { labels: A.badge.map(function (b) { return b.label; }), series: [{ name: "Clients en retard", data: A.badge.map(function (b) { return b.n; }) }], height: 220 });
+  }
 
   function renderRecidivistes() {
     var host = document.getElementById("recidiveCard");
@@ -14675,6 +15300,8 @@
             { key: "clients", label: "Clients touchés" },
             { key: "motifs", label: "Retards par justificatif" },
             { key: "analyse", label: "Temps de retard, distance et jours de la semaine" },
+            { key: "badge", label: "Temporalité pour badger" },
+            { key: "distances", label: "Retards et distances (km du journal, distance des clients)" },
             { key: "recidivistes", label: "Livreurs récidivistes" },
             { key: "detail", label: "Détail des signalements (clients, créneaux, justificatifs)" }
           ].map(function (s) {
@@ -14886,6 +15513,53 @@
       }
     }
 
+    if (f.sections.badge) {
+      var AB = LM.retardAnalysis(livRows);
+      body += '<div class="pr-section-title">Temporalité pour badger</div>' +
+        '<p class="pr-desc" style="margin-bottom:8px;">Le livreur a-t-il badgé avant, pendant ou après le créneau de commande ? Clients en retard, répartition et retard moyen.</p>';
+      if (!AB.details.length) body += '<p class="pr-empty">Aucun client en retard saisi sur cette période.</p>';
+      else if (!AB.badgeKnown) body += '<p class="pr-empty">Aucune temporalité de badgeage renseignée sur la période (' + AB.details.length + ' client(s) en retard).</p>';
+      else {
+        body += '<div class="pr-two"><div class="pr-avoid">' +
+            LM.prBars(AB.badge.map(function (b) { return { label: b.label, value: b.n, text: b.n + " (" + Math.round(b.n / AB.details.length * 100) + " %)", color: COL.late }; })) + '</div>' +
+          '<div class="pr-avoid"><table class="pr-table"><thead><tr><th>Temporalité</th><th class="num">Clients</th><th class="num">Part</th><th class="num">Retard moyen</th><th class="num">Maximum</th></tr></thead><tbody>' +
+            AB.badge.map(function (b) { return '<tr><td>' + LM.escapeHtml(b.label) + '</td><td class="num">' + b.n + '</td><td class="num">' + Math.round(b.n / AB.details.length * 100) + ' %</td><td class="num">' + (b.avg != null ? b.avg + ' min' : '—') + '</td><td class="num">' + (b.max != null ? b.max + ' min' : '—') + '</td></tr>'; }).join("") +
+          '</tbody></table></div></div>';
+      }
+    }
+
+    if (f.sections.distances) {
+      var DR = distRetardAnalysis(livRows);
+      body += '<div class="pr-section-title">Retards et distances</div>' +
+        '<p class="pr-desc" style="margin-bottom:8px;">Km parcourus (journal des livraisons, qui incluent déjà les trajets vers les clients en retard) comparés au taux de retard, puis distance (fiche client) des clients en retard.</p>';
+      if (!DR.n && !DR.cl.n) body += '<p class="pr-empty">Aucune entrée avec des km renseignés ni client en retard sur cette période.</p>';
+      else {
+        if (DR.n) {
+          body += '<div class="pr-kpis">' + kp("Km moyens — avec retard", DR.kmWith != null ? f1(DR.kmWith) + " km" : "—") + kp("Km moyens — sans retard", DR.kmWithout != null ? f1(DR.kmWithout) + " km" : "—") +
+              kp("Lien km ↔ taux de retard", (DR.rKm != null && DR.n >= 10) ? "r = " + (Math.round(DR.rKm * 100) / 100).toLocaleString("fr-FR") : "—") + kp("Distance moy. des clients en retard", DR.cl.avg != null ? f1(DR.cl.avg) + " km" : "—") + '</div>' +
+            '<ul class="pr-desc" style="margin:0 0 10px;padding-left:16px;">' + DR.constats.map(function (c) { return '<li>' + LM.escapeHtml(c) + '</li>'; }).join("") + '</ul>' +
+            '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Taux de retard par tranche de km</div>' +
+              LM.prBars(DR.bins.filter(function (b) { return b.liv > 0; }).map(function (b) { return { label: b.label, value: b.taux, text: pct1(b.taux) + " (" + b.n + " entrées)", color: COL.late }; })) + '</div>' +
+            '<div class="pr-avoid"><div class="pr-sub">Retard moyen par tranche de km (min)</div>' +
+              LM.prBars(DR.bins.filter(function (b) { return b.liv > 0; }).map(function (b) { return { label: b.label, value: b.tempsAvg || 0, text: b.tempsAvg != null ? b.tempsAvg + " min" : "—", color: COL.late }; })) + '</div></div>' +
+            '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Entrepôts</div><table class="pr-table"><thead><tr><th>Entrepôt</th><th class="num">Km / entrée</th><th class="num">Km / livr.</th><th class="num">Taux</th></tr></thead><tbody>' +
+              DR.ents.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.label) + '</td><td class="num">' + f1(g.kmEntry) + '</td><td class="num">' + f1(g.kmLiv) + '</td><td class="num">' + pct1(g.taux) + '</td></tr>'; }).join("") + '</tbody></table></div>' +
+            '<div class="pr-avoid"><div class="pr-sub">Livreurs</div><table class="pr-table"><thead><tr><th>Livreur</th><th class="num">Km / entrée</th><th class="num">Km / livr.</th><th class="num">Taux</th></tr></thead><tbody>' +
+              DR.livs.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.label) + '</td><td class="num">' + f1(g.kmEntry) + '</td><td class="num">' + f1(g.kmLiv) + '</td><td class="num">' + pct1(g.taux) + '</td></tr>'; }).join("") + '</tbody></table></div></div>';
+        } else body += '<p class="pr-empty">Aucune entrée avec des km renseignés : analyse « km du journal » indisponible.</p>';
+        body += '<div class="pr-sub">Distance des clients en retard</div>';
+        if (!DR.cl.nKnown) body += '<p class="pr-empty">Aucun client en retard avec une distance renseignée.</p>';
+        else {
+          body += '<p class="pr-desc" style="margin-bottom:6px;">' + DR.cl.nKnown + ' retard(s) avec distance connue sur ' + DR.cl.n + (DR.cl.avgAll != null ? ' · distance moyenne de tous les clients : ' + f1(DR.cl.avgAll) + ' km' : '') +
+              (DR.cl.max ? ' · plus éloigné : ' + LM.escapeHtml(DR.cl.max.nom) + ' (' + f1(DR.cl.max.km) + ' km, ' + DB.fmtDate(DR.cl.max.date) + ')' : '') + '.</p>' +
+            '<div class="pr-two"><div class="pr-avoid"><div class="pr-sub">Retard moyen selon la distance du client (min)</div>' +
+              LM.prBars(DR.cl.bins.map(function (b) { return { label: b.label, value: b.tempsAvg || 0, text: (b.tempsAvg != null ? b.tempsAvg + " min" : "—") + " (" + b.n + ")", color: COL.late }; })) + '</div>' +
+            '<div class="pr-avoid"><table class="pr-table"><thead><tr><th>Client le plus éloigné</th><th class="num">Distance</th><th class="num">Retards</th><th class="num">Retard moyen</th></tr></thead><tbody>' +
+              DR.cl.top.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.nom) + '</td><td class="num">' + f1(g.km) + ' km</td><td class="num">' + g.n + '</td><td class="num">' + (g.tempsAvg != null ? g.tempsAvg + ' min' : '—') + '</td></tr>'; }).join("") + '</tbody></table></div></div>';
+        }
+      }
+    }
+
     if (f.sections.recidivistes) {
       var alertes = DB.planningAlertes(f.start, f.end);
       var fatigue = {};
@@ -14923,7 +15597,7 @@
       detailRows.sort(function (a, b) { return a.date.localeCompare(b.date); });
       body += '<div class="pr-section-title">Détail des signalements (' + detailRows.length + ')</div>' +
         (detailRows.length ?
-          '<table class="pr-table"><thead><tr><th>Date</th><th>Entrepôt</th><th>Livreur</th><th class="num">Livr.</th><th>Retard signalé</th><th>Clients concernés (retard · créneau · justificatifs)</th><th>Commentaire</th></tr></thead><tbody>' +
+          '<table class="pr-table"><thead><tr><th>Date</th><th>Entrepôt</th><th>Livreur</th><th class="num">Livr.</th><th>Retard signalé</th><th>Clients concernés (retard · créneau · badge · justificatifs)</th><th>Commentaire</th></tr></thead><tbody>' +
             detailRows.map(function (r) {
               var ret = DB.retardPourLivraison(r.id);
               var n = ret ? (Number(ret.nbLivraisonsRetard) || 0) : 0;
@@ -14931,6 +15605,7 @@
                 var bits = [];
                 if (c.tempsRetard != null && c.tempsRetard !== "") bits.push(c.tempsRetard + " min");
                 if (c.heureDebut || c.heureFin) bits.push((c.heureDebut || "?") + "–" + (c.heureFin || "?"));
+                if (c.temporaliteBadge) bits.push("badge : " + (DB.listeLabel("temporalitesBadge", c.temporaliteBadge) || "valeur supprimée").toLowerCase());
                 var js = (c.justifications || []).map(function (k) { return DB.listeLabel("motifsRetard", k) || "Justificatif supprimé"; });
                 if (js.length) bits.push(js.join(", "));
                 return '<div><strong>' + LM.escapeHtml(DB.clientNom(c.clientId) || "Client supprimé") + '</strong>' + (bits.length ? ' <span class="pr-desc">' + LM.escapeHtml(bits.join(" · ")) + '</span>' : '') + '</div>';
@@ -14968,7 +15643,7 @@
     // Brouillon : chaque client porte son temps de retard, son créneau de commande et jusqu'à
     // 3 justificatifs (liste personnalisable depuis Annexes).
     var selectedClients = (existing && Array.isArray(existing.clients)) ? existing.clients.map(function (c) {
-      return { clientId: c.clientId, tempsRetard: (c.tempsRetard != null ? c.tempsRetard : null), heureDebut: c.heureDebut || "", heureFin: c.heureFin || "", justifications: Array.isArray(c.justifications) ? c.justifications.slice() : [] };
+      return { clientId: c.clientId, tempsRetard: (c.tempsRetard != null ? c.tempsRetard : null), heureDebut: c.heureDebut || "", heureFin: c.heureFin || "", temporaliteBadge: c.temporaliteBadge || "", justifications: Array.isArray(c.justifications) ? c.justifications.slice() : [] };
     }) : [];
     var aucunRetard = !!(existing && existing.aucunRetard);
     var nbRetards = existing ? (Number(existing.nbLivraisonsRetard) || 0) : 0;
@@ -15092,7 +15767,7 @@
     }
     function addClient(id) {
       if (find(id)) { activeId = id; renderCards(); renderRight(); return; }
-      selectedClients.unshift({ clientId: id, tempsRetard: null, heureDebut: "", heureFin: "", justifications: [] });
+      selectedClients.unshift({ clientId: id, tempsRetard: null, heureDebut: "", heureFin: "", temporaliteBadge: "", justifications: [] });
       activeId = id; creating = null; pendingRm = null;
       renderCards(); renderRight(); renderMeta();
       var t = q("#rtTemps"); if (t) t.focus();
@@ -15111,6 +15786,7 @@
         var bits = [];
         if (sc.tempsRetard != null) bits.push(sc.tempsRetard + " min");
         if (creneauTxt(sc)) bits.push(creneauTxt(sc));
+        if (sc.temporaliteBadge) bits.push("Badge : " + (DB.listeLabel("temporalitesBadge", sc.temporaliteBadge) || "supprimée").toLowerCase());
         if (sc.justifications.length) bits.push(plural(sc.justifications.length, "justificatif"));
         var armed = pendingRm === sc.clientId;
         return '<div class="sm-liv' + (sc.clientId === activeId && !creating ? ' active' : '') + (sc.tempsRetard == null ? ' sm-liv-empty' : '') + '" data-rtcl="' + sc.clientId + '" tabindex="0" role="button">' +
@@ -15131,7 +15807,7 @@
           var id = b.getAttribute("data-rtclrm");
           var sc = find(id);
           if (!sc) return;
-          var hasData = sc.tempsRetard != null || sc.heureDebut || sc.heureFin || sc.justifications.length;
+          var hasData = sc.tempsRetard != null || sc.heureDebut || sc.heureFin || sc.temporaliteBadge || sc.justifications.length;
           if (hasData && pendingRm !== id) { pendingRm = id; renderCards(); return; }
           selectedClients = selectedClients.filter(function (x) { return x.clientId !== id; });
           if (activeId === id) activeId = selectedClients.length ? selectedClients[0].clientId : null;
@@ -15165,6 +15841,9 @@
             '<div class="field mb-0"><label class="rt-lab">Début de commande</label><input type="time" id="rtHdeb" value="' + LM.escapeHtml(sc.heureDebut || "") + '" /></div>' +
             '<div class="field mb-0"><label class="rt-lab">Fin de commande</label><input type="time" id="rtHfin" value="' + LM.escapeHtml(sc.heureFin || "") + '" /></div>' +
           '</div><div class="sm-ent-hint" id="rtCreneauHint"></div></div>' +
+          '<div class="sm-ent"><div class="field mb-0"><label class="rt-lab">Temporalité pour badger</label>' +
+            '<select id="rtBadge">' + badgeOptions(sc.temporaliteBadge) + '</select>' +
+            '<div class="sm-ent-hint"><span class="text-faint">Le livreur a-t-il badgé avant, pendant ou après le créneau de commande ? (optionnel — liste modifiable dans Annexes)</span></div></div></div>' +
           '<div class="sm-ent"><label class="rt-lab">Justificatifs <span class="text-faint" style="font-weight:500;">(3 maximum)</span></label>' +
             '<div class="sm-search"><span class="sm-search-ic">' + LM.icon("search") + '</span><input type="text" class="sm-input" id="rtMotifSearch" autocomplete="off" placeholder="' + (sc.justifications.length >= 3 ? 'Maximum de 3 justificatifs atteint' : 'Rechercher un justificatif…') + '"' + (sc.justifications.length >= 3 ? ' disabled' : '') + ' /><div class="sm-drop" id="rtMotifDrop" hidden></div></div>' +
             '<div class="rt-motifs" id="rtMotifs"></div>' +
@@ -15189,6 +15868,7 @@
           renderCards(); renderMeta();
         });
       });
+      q("#rtBadge").addEventListener("change", function (e) { sc.temporaliteBadge = e.target.value || ""; renderCards(); });
       q("#rtHdeb").addEventListener("input", function (e) { sc.heureDebut = e.target.value || ""; renderCreneauHint(sc); renderCards(); });
       q("#rtHfin").addEventListener("input", function (e) { sc.heureFin = e.target.value || ""; renderCreneauHint(sc); renderCards(); });
       LM.searchDrop(q("#rtMotifSearch"), q("#rtMotifDrop"), function () {
@@ -15208,11 +15888,21 @@
           sc.justifications.forEach(function (k) { if (o.justifications.length < 3 && o.justifications.indexOf(k) === -1) { o.justifications.push(k); touched = true; } });
           if (!o.heureDebut && sc.heureDebut) { o.heureDebut = sc.heureDebut; touched = true; }
           if (!o.heureFin && sc.heureFin) { o.heureFin = sc.heureFin; touched = true; }
+          if (!o.temporaliteBadge && sc.temporaliteBadge) { o.temporaliteBadge = sc.temporaliteBadge; touched = true; }
           if (touched) n++;
         });
         renderCards();
         LM.toast(n ? "Informations copiées vers " + plural(n, "autre client") + "." : "Rien à copier (champs déjà remplis ou vides).", n ? "success" : "info");
       });
+    }
+
+    function badgeOptions(cur) {
+      var items = DB.listeItems("temporalitesBadge");
+      var html = '<option value="">— Non renseignée —</option>';
+      var found = !cur;
+      items.forEach(function (it) { if (it.key === cur) found = true; html += '<option value="' + LM.escapeHtml(it.key) + '"' + (it.key === cur ? ' selected' : '') + '>' + LM.escapeHtml(it.label) + '</option>'; });
+      if (!found) html += '<option value="' + LM.escapeHtml(cur) + '" selected>Valeur supprimée</option>';
+      return html;
     }
 
     function renderCreneauHint(sc) {
@@ -15307,7 +15997,7 @@
         nbLivraisonsRetard: n,
         aucunRetard: aucunRetard,
         clients: aucunRetard ? [] : selectedClients.map(function (sc) {
-          return { clientId: sc.clientId, tempsRetard: sc.tempsRetard, heureDebut: sc.heureDebut || "", heureFin: sc.heureFin || "", justifications: (sc.justifications || []).slice() };
+          return { clientId: sc.clientId, tempsRetard: sc.tempsRetard, heureDebut: sc.heureDebut || "", heureFin: sc.heureFin || "", temporaliteBadge: sc.temporaliteBadge || "", justifications: (sc.justifications || []).slice() };
         }),
         commentaire: (commentaire || "").toString().trim()
       };
