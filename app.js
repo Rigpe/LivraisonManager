@@ -631,6 +631,37 @@
     return data.listesRef[name];
   }
 
+  // Seuils personnalisables des tranches de graphiques (bouton clé des cadres d'Analyse / Retards).
+  // Stockés dans data.graphReglages[clé] = [seuils croissants] ; valeurs par défaut ci-dessous.
+  var SEUILS_DEFAUT = { distanceClient: [5, 10, 20] };
+  function getSeuils(key) {
+    var d = getData();
+    var s = d.graphReglages && d.graphReglages[key];
+    if (Array.isArray(s) && s.length) return s.slice();
+    return (SEUILS_DEFAUT[key] || []).slice();
+  }
+  function setSeuils(key, arr) {
+    var d = getData();
+    if (!d.graphReglages) d.graphReglages = {};
+    d.graphReglages[key] = arr.slice();
+    save();
+  }
+  function resetSeuils(key) {
+    var d = getData();
+    if (d.graphReglages) delete d.graphReglages[key];
+    save();
+  }
+  function seuilsDefaut(key) { return (SEUILS_DEFAUT[key] || []).slice(); }
+  function fmtSeuil(n) { return String(Math.round(n * 100) / 100).replace(".", ","); }
+  // Tranches [{label, min, max}] issues des seuils : « < 5 km », « 5–10 km », …, « ≥ 20 km ».
+  function trancheDefs(key, unit) {
+    var sx = getSeuils(key), u = unit ? " " + unit : "", out = [], i;
+    out.push({ label: "< " + fmtSeuil(sx[0]) + u, min: 0, max: sx[0] });
+    for (i = 0; i < sx.length - 1; i++) out.push({ label: fmtSeuil(sx[i]) + "–" + fmtSeuil(sx[i + 1]) + u, min: sx[i], max: sx[i + 1] });
+    out.push({ label: "≥ " + fmtSeuil(sx[sx.length - 1]) + u, min: sx[sx.length - 1], max: Infinity });
+    return out;
+  }
+
   function listeLabel(name, key) {
     var item = listeItems(name).find(function (i) { return i.key === key; });
     return item ? item.label : null;
@@ -1468,6 +1499,12 @@
     remove: remove,
     bulkRemove: bulkRemove,
     listeItems: listeItems,
+    getSeuils: getSeuils,
+    setSeuils: setSeuils,
+    resetSeuils: resetSeuils,
+    seuilsDefaut: seuilsDefaut,
+    fmtSeuil: fmtSeuil,
+    trancheDefs: trancheDefs,
     listeLabel: listeLabel,
     addListeItem: addListeItem,
     updateListeItem: updateListeItem,
@@ -7228,7 +7265,7 @@
     A.trCounts = tr.map(function (b) { return withT.filter(function (x) { return x.temps >= b[1] && x.temps <= b[2]; }).length; });
     if (details.length - withT.length) { A.trLabels.push("Non renseigné"); A.trCounts.push(details.length - withT.length); }
 
-    var dist = [["< 5 km", 0, 5], ["5–10 km", 5, 10], ["10–20 km", 10, 20], ["≥ 20 km", 20, Infinity]];
+    var dist = DB.trancheDefs("distanceClient", "km").map(function (t) { return [t.label, t.min, t.max]; });
     A.distLabels = dist.map(function (b) { return b[0]; });
     A.distCounts = dist.map(function () { return 0; });
     var dUnknown = 0;
@@ -7280,6 +7317,105 @@
   LM.badgeStats = badgeStats;
 
   LM.retardAnalysis = retardAnalysis;
+
+  // Pop-up « paramétrer les tranches » (bouton clé des cadres) : l'utilisateur fixe les seuils qui
+  // découpent un graphique en tranches. Générique : chaque réglage est décrit dans TRANCHE_CFG et
+  // stocké par DB.setSeuils(clé). onSaved() permet à la page appelante de se redessiner.
+  var TRANCHE_CFG = {
+    distanceClient: {
+      title: "Tranches de distance des clients",
+      unit: "km",
+      intro: "Les clients en retard sont regroupés selon leur distance à l'entrepôt (fiche client). Indiquez les seuils qui séparent les tranches : ils s'appliquent aux pages Analyse et Retards ainsi qu'aux PDF."
+    }
+  };
+  function openTranchesModal(key, onSaved) {
+    var cfg = TRANCHE_CFG[key];
+    if (!cfg) return;
+    var vals = DB.getSeuils(key).map(function (v) { return DB.fmtSeuil(v); });
+    var modalEl = null;
+    function q(sel) { return modalEl.querySelector(sel); }
+    // Lecture + contrôle : retourne { ok, nums, msg }
+    function parse() {
+      var nums = [], i, raw, n;
+      if (!vals.length) return { ok: false, msg: "Ajoutez au moins un seuil." };
+      for (i = 0; i < vals.length; i++) {
+        raw = String(vals[i]).replace(",", ".").trim();
+        if (raw === "") return { ok: false, msg: "Renseignez chaque seuil ou supprimez les champs vides." };
+        n = Number(raw);
+        if (!isFinite(n) || n <= 0) return { ok: false, msg: "Chaque seuil doit être un nombre supérieur à 0." };
+        if (nums.indexOf(n) !== -1) return { ok: false, msg: "Deux seuils sont identiques (" + DB.fmtSeuil(n) + ")." };
+        nums.push(n);
+      }
+      nums.sort(function (a, b) { return a - b; });
+      return { ok: true, nums: nums };
+    }
+    function labelsOf(nums) {
+      var u = " " + cfg.unit, out = ["< " + DB.fmtSeuil(nums[0]) + u], i;
+      for (i = 0; i < nums.length - 1; i++) out.push(DB.fmtSeuil(nums[i]) + "–" + DB.fmtSeuil(nums[i + 1]) + u);
+      out.push("≥ " + DB.fmtSeuil(nums[nums.length - 1]) + u);
+      return out;
+    }
+    function renderPreview() {
+      var r = parse(), prev = q("#trPreview"), err = q("#trErr");
+      if (r.ok) {
+        prev.innerHTML = labelsOf(r.nums).map(function (l) { return '<span class="badge badge-info">' + LM.escapeHtml(l) + '</span>'; }).join(" ");
+        err.innerHTML = "";
+      } else {
+        prev.innerHTML = '<span class="text-faint text-sm">—</span>';
+        err.innerHTML = '<span class="sm-ent-hint-bad">' + LM.escapeHtml(r.msg) + '</span>';
+      }
+      q("#trAdd").disabled = vals.length >= 8;
+    }
+    function renderRows(focusLast) {
+      var host = q("#trRows");
+      host.innerHTML = vals.map(function (v, i) {
+        return '<div class="flex gap-8" style="align-items:center;margin-bottom:8px;">' +
+          '<span class="text-sm text-faint" style="width:62px;">Seuil ' + (i + 1) + '</span>' +
+          '<input type="text" inputmode="decimal" data-trv="' + i + '" value="' + LM.escapeHtml(v) + '" style="width:120px;" placeholder="ex : 15" />' +
+          '<span class="text-sm">' + cfg.unit + '</span>' +
+          '<button type="button" class="btn btn-ghost btn-sm btn-icon" data-trrm="' + i + '" title="Supprimer ce seuil" aria-label="Supprimer ce seuil">' + LM.icon("close") + '</button></div>';
+      }).join("");
+      host.querySelectorAll("[data-trv]").forEach(function (inp) {
+        inp.addEventListener("input", function () { vals[Number(inp.getAttribute("data-trv"))] = inp.value; renderPreview(); });
+        inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); q("#trSave").click(); } });
+      });
+      host.querySelectorAll("[data-trrm]").forEach(function (b) {
+        b.addEventListener("click", function () { vals.splice(Number(b.getAttribute("data-trrm")), 1); renderRows(false); });
+      });
+      if (focusLast) { var all = host.querySelectorAll("[data-trv]"); if (all.length) all[all.length - 1].focus(); }
+      renderPreview();
+    }
+    LM.openModal({
+      title: LM.escapeHtml(cfg.title),
+      bodyHtml:
+        '<p class="text-sm" style="margin:0 0 14px;">' + LM.escapeHtml(cfg.intro) + '</p>' +
+        '<div class="field"><label>Seuils (' + cfg.unit + ')</label><div id="trRows"></div>' +
+          '<button type="button" class="btn btn-secondary btn-sm" id="trAdd">' + LM.icon("plus") + ' Ajouter un seuil</button>' +
+          '<div class="sm-ent-hint">Les seuils sont triés automatiquement. 8 seuils maximum.</div></div>' +
+        '<div class="field mb-0"><label>Tranches obtenues</label><div id="trPreview" class="flex gap-8" style="flex-wrap:wrap;"></div><div id="trErr" class="sm-ent-hint"></div></div>',
+      footerHtml:
+        '<button type="button" class="btn btn-ghost" id="trReset" style="margin-right:auto;">Réinitialiser (' + DB.seuilsDefaut(key).map(DB.fmtSeuil).join(" / ") + ')</button>' +
+        '<button type="button" class="btn btn-secondary" id="trCancel">Annuler</button>' +
+        '<button type="button" class="btn btn-primary" id="trSave">' + LM.icon("check") + ' Enregistrer</button>',
+      onMount: function (modal) {
+        modalEl = modal;
+        q("#trCancel").addEventListener("click", LM.closeModal);
+        q("#trAdd").addEventListener("click", function () { if (vals.length < 8) { vals.push(""); renderRows(true); } });
+        q("#trReset").addEventListener("click", function () { vals = DB.seuilsDefaut(key).map(function (v) { return DB.fmtSeuil(v); }); renderRows(false); });
+        q("#trSave").addEventListener("click", function () {
+          var r = parse();
+          if (!r.ok) { LM.toast(r.msg, "danger"); return; }
+          DB.setSeuils(key, r.nums);
+          DB.logHistorique("Analyse", "modification", cfg.title + " : " + labelsOf(r.nums).join(" · "));
+          LM.toast("Tranches enregistrées.", "success");
+          LM.closeModal();
+          if (typeof onSaved === "function") onSaved();
+        });
+        renderRows(false);
+      }
+    });
+  }
+  LM.openTranchesModal = openTranchesModal;
 
   // Ponctualité regroupée par entrepôt et par livreur (entrées dont la ponctualité est renseignée).
   function punctGroups(rows) {
@@ -7335,7 +7471,8 @@
         '<div class="grid grid-4" id="retKpis" style="margin-bottom:22px;"></div>' +
         '<div class="grid grid-2">' +
           '<div class="card"><h3>Temps de retard</h3><p class="text-sm">Nombre de clients en retard par tranche de durée.</p><div id="chartRetTemps" style="margin-top:10px;"></div></div>' +
-          '<div class="card"><h3>Retards selon la distance du client</h3><p class="text-sm">Distance du client à l\'entrepôt (fiche client).</p><div id="chartRetDist" style="margin-top:10px;"></div></div>' +
+          '<div class="card"><div class="card-header" style="margin-bottom:0;align-items:flex-start;"><div><h3>Retards selon la distance du client</h3><p class="text-sm">Distance du client à l\'entrepôt (fiche client).</p></div>' +
+            '<button type="button" class="btn btn-ghost btn-sm btn-icon" id="btnCfgDistClient" title="Paramétrer les tranches de distance" aria-label="Paramétrer les tranches de distance">' + LM.icon("wrench") + '</button></div><div id="chartRetDist" style="margin-top:10px;"></div></div>' +
         '</div>' +
         '<div class="grid grid-2">' +
           '<div class="card"><h3>Retards par jour de la semaine</h3><p class="text-sm">Part de livraisons en retard (retards signalés ÷ livraisons).</p><div id="chartRetWd" style="margin-top:10px;"></div></div>' +
@@ -7347,6 +7484,8 @@
         '</div>';
     }
     host.innerHTML = html;
+    var cfgBtn = document.getElementById("btnCfgDistClient");
+    if (cfgBtn) cfgBtn.addEventListener("click", function () { openTranchesModal("distanceClient", function () { renderPunctCharts(rows); }); });
 
     if (s.total) {
       var byDay = {};
@@ -15008,7 +15147,7 @@
     D.cl.max = known.slice().sort(function (a, b) { return b.km - a.km; })[0] || null;
     var allKm = DB.list("clients").map(function (c) { return (c.distanceKm !== "" && c.distanceKm != null) ? Number(c.distanceKm) : NaN; }).filter(function (v) { return isFinite(v); });
     D.cl.avgAll = avgOf(allKm);
-    var cb = [["< 5 km", 0, 5], ["5–10 km", 5, 10], ["10–20 km", 10, 20], ["≥ 20 km", 20, Infinity]];
+    var cb = DB.trancheDefs("distanceClient", "km").map(function (t) { return [t.label, t.min, t.max]; });
     D.cl.bins = cb.map(function (b) {
       var g = known.filter(function (x) { return x.km >= b[1] && x.km < b[2]; });
       var ts = g.filter(function (x) { return x.temps != null; }).map(function (x) { return x.temps; });
@@ -15066,7 +15205,8 @@
         (D.cl.max ? ' · plus éloigné : ' + LM.escapeHtml(D.cl.max.nom) + ' (' + f1(D.cl.max.km) + ' km, ' + DB.fmtDate(D.cl.max.date) + ')' : '') + '.</p>' +
         '<p class="text-sm" style="margin:0 0 10px;">' + LM.escapeHtml(D.cl.r == null ? "Pas assez de retards chiffrés (au moins 8) pour mesurer le lien entre la distance du client et le temps de retard." : (Math.abs(D.cl.r) < 0.2 ? "Aucun lien net entre la distance du client et le temps de retard" : (D.cl.r > 0 ? "Plus le client est loin, plus le retard est long" : "Plus le client est loin, plus le retard est court")) + " (corrélation " + (Math.round(D.cl.r * 100) / 100).toLocaleString("fr-FR") + " sur " + D.cl.nT + " retards).") + '</p>' +
         '<div class="grid grid-2">' +
-          '<div class="card"><h3>Temps de retard moyen par distance client</h3><p class="text-sm">Minutes, selon la distance de la fiche client.</p><div id="chartRdCl" style="margin-top:10px;"></div></div>' +
+          '<div class="card"><div class="card-header" style="margin-bottom:0;align-items:flex-start;"><div><h3>Temps de retard moyen par distance client</h3><p class="text-sm">Minutes, selon la distance de la fiche client.</p></div>' +
+            '<button type="button" class="btn btn-ghost btn-sm btn-icon" id="btnCfgDistClientR" title="Paramétrer les tranches de distance" aria-label="Paramétrer les tranches de distance">' + LM.icon("wrench") + '</button></div><div id="chartRdCl" style="margin-top:10px;"></div></div>' +
           '<div class="card"><h3>Clients en retard les plus éloignés</h3><p class="text-sm">Distance, nombre de retards et retard moyen.</p><div class="table-wrap"><table><thead><tr><th>Client</th><th class="num">Distance</th><th class="num">Retards</th><th class="num">Retard moyen</th></tr></thead><tbody>' +
             D.cl.top.map(function (g) { return '<tr><td>' + LM.escapeHtml(g.nom) + (g.ville ? ' <span class="text-faint">· ' + LM.escapeHtml(g.ville) + '</span>' : '') + '</td><td class="num">' + f1(g.km) + ' km</td><td class="num">' + g.n + '</td><td class="num">' + (g.tempsAvg != null ? g.tempsAvg + ' min' : '—') + '</td></tr>'; }).join("") + '</tbody></table></div></div>' +
         '</div>';
@@ -15076,6 +15216,8 @@
       LMCharts.barChart(document.getElementById("chartRdBins"), { labels: D.bins.map(function (b) { return b.label; }), series: [{ name: "Taux de retard", data: D.bins.map(function (b) { return Math.round(b.taux * 10) / 10; }) }], yFormat: function (v) { return (Math.round(v * 100) / 100).toLocaleString("fr-FR") + " %"; }, height: 240 });
       LMCharts.barChart(document.getElementById("chartRdTemps"), { labels: D.bins.map(function (b) { return b.label; }), series: [{ name: "Retard moyen (min)", data: D.bins.map(function (b) { return b.tempsAvg || 0; }) }], height: 240 });
     }
+    var cfgR = document.getElementById("btnCfgDistClientR");
+    if (cfgR) cfgR.addEventListener("click", function () { LM.openTranchesModal("distanceClient", function () { renderDistRetard(); }); });
     if (D.cl.nKnown) LMCharts.barChart(document.getElementById("chartRdCl"), { labels: D.cl.bins.map(function (b) { return b.label; }), series: [{ name: "Retard moyen (min)", data: D.cl.bins.map(function (b) { return b.tempsAvg || 0; }) }], height: 240 });
   }
 
